@@ -1,6 +1,6 @@
 use super::fft::Fft;
 use super::filters::Biquad;
-use super::{db_to_lin, pow_to_db, time_coef};
+use super::{db_to_lin, mean, pow_to_db, time_coef};
 use crate::config::NoiseReductionCfg;
 
 const N: usize = 512;
@@ -147,7 +147,7 @@ struct HumRemover {
     band: [Biquad; 2],
     band_power: f32,
     power_coef: f32,
-    notches: [[Biquad; HUM_HARMONICS]; 2],
+    notches: Vec<[[Biquad; HUM_HARMONICS]; 2]>,
     active: Option<usize>,
     wanted: Option<usize>,
     depth: f32,
@@ -155,14 +155,14 @@ struct HumRemover {
 }
 
 impl HumRemover {
-    fn new(fs: f32) -> Self {
+    fn new(fs: f32, channels: usize) -> Self {
         Self {
             detectors: std::array::from_fn(|m| std::array::from_fn(|h| Biquad::bandpass(fs, MAINS[m] * DETECT_HARMONICS[h], 30.0))),
             detector_power: [0.0; 2],
             band: [Biquad::highpass(fs, 70.0, 0.707), Biquad::lowpass(fs, 300.0, 0.707)],
             band_power: 0.0,
             power_coef: time_coef(fs, 400.0),
-            notches: std::array::from_fn(|m| std::array::from_fn(|h| Biquad::notch(fs, MAINS[m] * (h + 1) as f32, 12.0 * (h + 1) as f32))),
+            notches: vec![std::array::from_fn(|m| std::array::from_fn(|h| Biquad::notch(fs, MAINS[m] * (h + 1) as f32, 12.0 * (h + 1) as f32))); channels],
             active: None,
             wanted: None,
             depth: 0.0,
@@ -176,7 +176,9 @@ impl HumRemover {
         self.active = old.active;
         self.wanted = old.wanted;
         self.depth = old.depth;
-        self.notches = old.notches;
+        if self.notches.len() == old.notches.len() {
+            self.notches.clone_from(&old.notches);
+        }
     }
 
     fn detected_hz(&self) -> f32 {
@@ -217,9 +219,9 @@ impl HumRemover {
     }
 
     #[inline]
-    fn process(&mut self, x: f32, silent: bool) -> f32 {
+    fn process(&mut self, x: &mut [f32], silent: bool) {
         if silent {
-            self.detect(x);
+            self.detect(mean(x));
         }
         let target = if self.wanted.is_some() && self.wanted == self.active { 1.0 } else { 0.0 };
         self.depth = self.depth_coef * self.depth + (1.0 - self.depth_coef) * target;
@@ -227,12 +229,11 @@ impl HumRemover {
             self.active = self.wanted;
             self.depth = 0.0;
         }
-        match self.active {
-            Some(m) => {
-                let notched = self.notches[m].iter_mut().fold(x, |v, f| f.process(v));
-                x + self.depth * (notched - x)
+        if let Some(m) = self.active {
+            for (v, set) in x.iter_mut().zip(self.notches.iter_mut()) {
+                let notched = set[m].iter_mut().fold(*v, |acc, f| f.process(acc));
+                *v += self.depth * (notched - *v);
             }
-            None => x,
         }
     }
 }
@@ -241,22 +242,24 @@ pub struct NoiseReducer {
     enabled: bool,
     hum_enabled: bool,
     hum: HumRemover,
-    spectral: Spectral,
+    spectral: Vec<Spectral>,
 }
 
 impl NoiseReducer {
-    pub fn new(fs: f32, c: &NoiseReductionCfg) -> Self {
-        Self { enabled: c.enabled, hum_enabled: c.hum_removal, hum: HumRemover::new(fs), spectral: Spectral::new(fs, c) }
+    pub fn new(fs: f32, c: &NoiseReductionCfg, channels: usize) -> Self {
+        Self { enabled: c.enabled, hum_enabled: c.hum_removal, hum: HumRemover::new(fs, channels), spectral: (0..channels).map(|_| Spectral::new(fs, c)).collect() }
     }
 
     pub fn adopt(&mut self, old: &NoiseReducer) {
         self.hum.adopt(&old.hum);
-        self.spectral.adopt(&old.spectral);
+        for (s, o) in self.spectral.iter_mut().zip(old.spectral.iter()) {
+            s.adopt(o);
+        }
     }
 
     pub fn reduction_db(&self) -> f32 {
         if self.enabled {
-            self.spectral.reduction_db
+            self.spectral.iter().fold(0.0, |a, s| a.max(s.reduction_db))
         } else {
             0.0
         }
@@ -271,11 +274,15 @@ impl NoiseReducer {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32, vad: f32) -> f32 {
+    pub fn process(&mut self, x: &mut [f32], vad: f32) {
         if !self.enabled {
-            return x;
+            return;
         }
-        let x = if self.hum_enabled { self.hum.process(x, vad < SILENT_VAD) } else { x };
-        self.spectral.process(x, vad)
+        if self.hum_enabled {
+            self.hum.process(x, vad < SILENT_VAD);
+        }
+        for (v, s) in x.iter_mut().zip(self.spectral.iter_mut()) {
+            *v = s.process(*v, vad);
+        }
     }
 }

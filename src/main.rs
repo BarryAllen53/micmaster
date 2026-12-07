@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod audio;
+mod channels;
 mod config;
 mod dsp;
 mod gui;

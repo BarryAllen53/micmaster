@@ -1,0 +1,49 @@
+name: Claude Security
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: claude-security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
+
+jobs:
+  claude-security:
+    if: >-
+      github.actor != 'dependabot[bot]'
+      || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      report: ${{ steps.claude-security.outputs.report }}
+    steps: &steps
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: claude-security
+        uses: anthropics/claude-plugins-official/plugins/claude-security@d0d514288960e7a78e1a76e4a3ec694416458726
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          suggest_patches: later
+          report: ${{ needs.claude-security.outputs.report }}
+          fail_on: high
+
+      - name: Receipt ${{ steps.claude-security.outputs.receipt }}
+        if: always()
+        run: "true"
+
+  claude-security-fixes:
+    needs: claude-security
+    if: ${{ !cancelled() && needs.claude-security.outputs.report != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps: *steps

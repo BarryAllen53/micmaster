@@ -1,9 +1,9 @@
 use super::filters::Biquad;
-use super::{db_to_lin, pow_to_db, time_coef};
+use super::{db_to_lin, pow_to_db, power, time_coef};
 use crate::config::{DynBand, DynamicEqCfg};
 
 struct Band {
-    filter: Biquad,
+    filters: Vec<Biquad>,
     threshold: f32,
     slope: f32,
     max_reduction: f32,
@@ -15,6 +15,7 @@ struct Band {
 pub struct DynamicEq {
     enabled: bool,
     bands: Vec<Band>,
+    scratch: Vec<f32>,
     env_attack: f32,
     env_release: f32,
     gain_attack: f32,
@@ -23,9 +24,9 @@ pub struct DynamicEq {
 }
 
 impl Band {
-    fn new(fs: f32, b: &DynBand) -> Self {
+    fn new(fs: f32, b: &DynBand, channels: usize) -> Self {
         Self {
-            filter: Biquad::bandpass(fs, b.frequency, b.q),
+            filters: vec![Biquad::bandpass(fs, b.frequency, b.q); channels],
             threshold: b.threshold_db,
             slope: 1.0 - 1.0 / b.ratio.max(1.0),
             max_reduction: b.max_reduction_db.abs(),
@@ -37,10 +38,11 @@ impl Band {
 }
 
 impl DynamicEq {
-    pub fn new(fs: f32, c: &DynamicEqCfg) -> Self {
+    pub fn new(fs: f32, c: &DynamicEqCfg, channels: usize) -> Self {
         Self {
             enabled: c.enabled,
-            bands: c.bands.iter().filter(|b| b.enabled).map(|b| Band::new(fs, b)).collect(),
+            bands: c.bands.iter().filter(|b| b.enabled).map(|b| Band::new(fs, b, channels)).collect(),
+            scratch: vec![0.0; channels],
             env_attack: time_coef(fs, 5.0),
             env_release: time_coef(fs, 80.0),
             gain_attack: time_coef(fs, 8.0),
@@ -56,17 +58,18 @@ impl DynamicEq {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process(&mut self, y: &mut [f32]) {
         if !self.enabled {
             self.max_reduction_db = 0.0;
-            return x;
+            return;
         }
-        let mut y = x;
         let mut most = 0f32;
         for b in &mut self.bands {
-            let band = b.filter.process(y);
-            Self::follow(&mut b.band_env, band * band, self.env_attack, self.env_release);
-            Self::follow(&mut b.full_env, y * y, self.env_attack, self.env_release);
+            for ((s, f), v) in self.scratch.iter_mut().zip(b.filters.iter_mut()).zip(y.iter()) {
+                *s = f.process(*v);
+            }
+            Self::follow(&mut b.band_env, power(&self.scratch), self.env_attack, self.env_release);
+            Self::follow(&mut b.full_env, power(y), self.env_attack, self.env_release);
             let full_db = pow_to_db(b.full_env);
             let relative = pow_to_db(b.band_env) - full_db;
             let audible = full_db > -55.0;
@@ -75,9 +78,11 @@ impl DynamicEq {
             let c = if target > b.reduction_db { self.gain_attack } else { self.gain_release };
             b.reduction_db = c * b.reduction_db + (1.0 - c) * target;
             most = most.max(b.reduction_db);
-            y += (db_to_lin(-b.reduction_db) - 1.0) * band;
+            let g = db_to_lin(-b.reduction_db) - 1.0;
+            for (v, s) in y.iter_mut().zip(self.scratch.iter()) {
+                *v += g * s;
+            }
         }
         self.max_reduction_db = most;
-        y
     }
 }

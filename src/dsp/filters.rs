@@ -132,20 +132,24 @@ impl Lr4 {
 }
 
 pub struct Equalizer {
-    bands: Vec<Biquad>,
+    channels: Vec<Vec<Biquad>>,
 }
 
 impl Equalizer {
-    pub fn new(fs: f32, bands: &[EqBand]) -> Self {
-        Self { bands: bands.iter().filter(|b| b.enabled).map(|b| Biquad::from_band(fs, b)).collect() }
+    pub fn new(fs: f32, bands: &[EqBand], channels: usize) -> Self {
+        let one: Vec<Biquad> = bands.iter().filter(|b| b.enabled).map(|b| Biquad::from_band(fs, b)).collect();
+        Self { channels: vec![one; channels] }
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
-        self.bands.iter_mut().fold(x, |acc, b| b.process(acc))
+    pub fn process(&mut self, x: &mut [f32]) {
+        for (v, bands) in x.iter_mut().zip(self.channels.iter_mut()) {
+            *v = bands.iter_mut().fold(*v, |acc, b| b.process(acc));
+        }
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct DcBlocker {
     x1: f32,
     y1: f32,

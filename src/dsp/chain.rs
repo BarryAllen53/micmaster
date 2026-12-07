@@ -9,68 +9,186 @@ use super::noiseguard::NoiseGuard;
 use super::noisereduction::NoiseReducer;
 use super::opto::OptoCompressor;
 use super::popfilter::PopFilter;
+use super::resampler::Resampler;
 use super::saturation::Saturator;
-use super::{db_to_lin, lin_to_db};
+use super::{db_to_lin, lin_to_db, peak, scale};
 use crate::config::Config;
 use crate::meters::Meters;
 use nnnoiseless::DenoiseState;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const FRAME: usize = DenoiseState::FRAME_SIZE;
-pub const RATE: f32 = 48000.0;
+pub const DENOISE_RATE: f32 = 48000.0;
 const PCM_SCALE: f32 = 32768.0;
 const RETIRED_CAPACITY: usize = 16;
-const LOOKAHEAD_FRAMES: usize = 3;
+const LOOKAHEAD_SECONDS: f32 = 0.03;
 
 pub struct FrontSettings {
     input_gain: f32,
-    high_pass: Option<[Biquad; 2]>,
+    high_pass: Option<Vec<[Biquad; 2]>>,
     denoise_enabled: bool,
 }
 
 impl FrontSettings {
-    pub fn new(cfg: &Config) -> Self {
+    pub fn new(cfg: &Config, fs: f32, channels: usize) -> Self {
         let f = cfg.high_pass.freq;
         Self {
             input_gain: db_to_lin(cfg.input_gain_db),
-            high_pass: cfg.high_pass.enabled.then(|| [Biquad::highpass(RATE, f, 0.541), Biquad::highpass(RATE, f, 1.307)]),
+            high_pass: cfg.high_pass.enabled.then(|| vec![[Biquad::highpass(fs, f, 0.541), Biquad::highpass(fs, f, 1.307)]; channels]),
             denoise_enabled: cfg.noise_suppression.enabled,
+        }
+    }
+}
+
+struct Direct {
+    state: Box<DenoiseState<'static>>,
+    pcm_in: [f32; FRAME],
+    pcm_out: [f32; FRAME],
+}
+
+struct Converted {
+    state: Box<DenoiseState<'static>>,
+    down: Resampler,
+    up: Resampler,
+    step_down: f64,
+    step_up: f64,
+    collected: [f32; FRAME],
+    filled: usize,
+    pcm_out: [f32; FRAME],
+    queue: VecDeque<f32>,
+    vad: f32,
+}
+
+enum Denoiser {
+    Direct(Box<Direct>),
+    Converted(Box<Converted>),
+}
+
+impl Denoiser {
+    fn new(fs: f32) -> Self {
+        if (fs - DENOISE_RATE).abs() < 0.5 {
+            return Denoiser::Direct(Box::new(Direct { state: DenoiseState::new(), pcm_in: [0.0; FRAME], pcm_out: [0.0; FRAME] }));
+        }
+        let mut queue = VecDeque::with_capacity(FRAME * 8);
+        queue.extend(std::iter::repeat_n(0.0, FRAME + 64));
+        Denoiser::Converted(Box::new(Converted {
+            state: DenoiseState::new(),
+            down: Resampler::new(fs, DENOISE_RATE, 1),
+            up: Resampler::new(DENOISE_RATE, fs, 1),
+            step_down: (fs / DENOISE_RATE) as f64,
+            step_up: (DENOISE_RATE / fs) as f64,
+            collected: [0.0; FRAME],
+            filled: 0,
+            pcm_out: [0.0; FRAME],
+            queue,
+            vad: 0.0,
+        }))
+    }
+
+    fn process(&mut self, input: &[f32], output: &mut [f32]) -> f32 {
+        match self {
+            Denoiser::Direct(d) => {
+                for (p, v) in d.pcm_in.iter_mut().zip(input) {
+                    *p = v * PCM_SCALE;
+                }
+                let vad = d.state.process_frame(&mut d.pcm_out, &d.pcm_in);
+                for (o, p) in output.iter_mut().zip(d.pcm_out.iter()) {
+                    *o = p / PCM_SCALE;
+                }
+                vad
+            }
+            Denoiser::Converted(c) => {
+                let Converted { state, down, up, step_down, step_up, collected, filled, pcm_out, queue, vad } = &mut **c;
+                for (x, o) in input.iter().zip(output.iter_mut()) {
+                    down.push(&[x * PCM_SCALE], *step_down, |s| {
+                        collected[*filled] = s[0];
+                        *filled += 1;
+                        if *filled == FRAME {
+                            *filled = 0;
+                            *vad = state.process_frame(pcm_out, collected);
+                            if queue.len() < FRAME * 6 {
+                                queue.extend(pcm_out.iter().copied());
+                            }
+                        }
+                    });
+                    let mut y = [0f32];
+                    up.pull(*step_up, &mut y, |s| s[0] = queue.pop_front().unwrap_or(0.0));
+                    *o = y[0] / PCM_SCALE;
+                }
+                *vad
+            }
         }
     }
 }
 
 struct Front {
     settings: FrontSettings,
-    denoise: Box<DenoiseState<'static>>,
-    pcm_in: [f32; FRAME],
-    pcm_out: [f32; FRAME],
+    channels: usize,
+    voice: Option<Denoiser>,
+    denoisers: Vec<Denoiser>,
+    single_in: Vec<f32>,
+    single_out: Vec<f32>,
+    mono: Vec<f32>,
 }
 
 impl Front {
+    fn new(settings: FrontSettings, fs: f32, channels: usize) -> Self {
+        Self {
+            settings,
+            channels,
+            voice: (channels > 1).then(|| Denoiser::new(fs)),
+            denoisers: (0..channels).map(|_| Denoiser::new(fs)).collect(),
+            single_in: vec![0.0; FRAME],
+            single_out: vec![0.0; FRAME],
+            mono: vec![0.0; FRAME],
+        }
+    }
+
     fn apply(&mut self, next: FrontSettings) {
         let high_pass = match (&self.settings.high_pass, next.high_pass) {
-            (Some([a, b]), Some([na, nb])) => Some([a.retuned(&na), b.retuned(&nb)]),
+            (Some(old), Some(new)) => Some(old.iter().zip(new.iter()).map(|([a, b], [na, nb])| [a.retuned(na), b.retuned(nb)]).collect()),
             (_, other) => other,
         };
         self.settings = FrontSettings { high_pass, ..next };
     }
 
-    fn process(&mut self, frame: &mut [f32; FRAME]) -> f32 {
+    fn process(&mut self, buf: &mut [f32]) -> f32 {
+        let c = self.channels;
         let s = &mut self.settings;
-        for (v, pcm) in frame.iter_mut().zip(self.pcm_in.iter_mut()) {
-            let mut x = *v * s.input_gain;
-            if let Some([a, b]) = &mut s.high_pass {
-                x = b.process(a.process(x));
+        for frame in buf.chunks_exact_mut(c) {
+            for (i, v) in frame.iter_mut().enumerate() {
+                let mut x = *v * s.input_gain;
+                if let Some(hp) = &mut s.high_pass {
+                    let [a, b] = &mut hp[i];
+                    x = b.process(a.process(x));
+                }
+                *v = x;
             }
-            *v = x;
-            *pcm = x * PCM_SCALE;
         }
-        let vad = self.denoise.process_frame(&mut self.pcm_out, &self.pcm_in);
-        if s.denoise_enabled {
-            for (v, d) in frame.iter_mut().zip(self.pcm_out.iter()) {
-                *v = d / PCM_SCALE;
+        let denoise = s.denoise_enabled;
+        if self.voice.is_some() {
+            for (t, v) in self.mono.iter_mut().enumerate() {
+                *v = buf[t * c..(t + 1) * c].iter().sum::<f32>() / c as f32;
             }
+        }
+        let mut vad = 0.0;
+        if denoise || c == 1 {
+            for ch in 0..c {
+                for (t, v) in self.single_in.iter_mut().enumerate() {
+                    *v = buf[t * c + ch];
+                }
+                vad = self.denoisers[ch].process(&self.single_in, &mut self.single_out);
+                if denoise {
+                    for (t, v) in self.single_out.iter().enumerate() {
+                        buf[t * c + ch] = *v;
+                    }
+                }
+            }
+        }
+        if let Some(voice) = &mut self.voice {
+            vad = voice.process(&self.mono, &mut self.single_out);
         }
         vad
     }
@@ -93,26 +211,28 @@ struct Stats {
 
 #[derive(Clone)]
 struct Lookahead {
-    frames: [[f32; FRAME]; LOOKAHEAD_FRAMES],
-    vads: [f32; LOOKAHEAD_FRAMES],
+    frames: Vec<Vec<f32>>,
+    vads: Vec<f32>,
     pos: usize,
 }
 
 impl Lookahead {
-    fn new() -> Self {
-        Self { frames: [[0.0; FRAME]; LOOKAHEAD_FRAMES], vads: [0.0; LOOKAHEAD_FRAMES], pos: 0 }
+    fn new(fs: f32, channels: usize) -> Self {
+        let n = ((LOOKAHEAD_SECONDS * fs / FRAME as f32).round() as usize).max(1);
+        Self { frames: vec![vec![0.0; FRAME * channels]; n], vads: vec![0.0; n], pos: 0 }
     }
 
-    fn push(&mut self, frame: &mut [f32; FRAME], vad: f32) -> f32 {
+    fn push(&mut self, buf: &mut [f32], vad: f32) -> f32 {
         let ahead = self.vads.iter().fold(vad, |a, v| a.max(*v));
-        std::mem::swap(frame, &mut self.frames[self.pos]);
+        buf.swap_with_slice(&mut self.frames[self.pos]);
         self.vads[self.pos] = vad;
-        self.pos = (self.pos + 1) % LOOKAHEAD_FRAMES;
+        self.pos = (self.pos + 1) % self.vads.len();
         ahead
     }
 }
 
 pub struct Chain {
+    channels: usize,
     output_gain: f32,
     lookahead: Lookahead,
     noise: NoiseReducer,
@@ -136,29 +256,30 @@ pub struct Chain {
 }
 
 impl Chain {
-    pub fn new(cfg: &Config) -> Self {
-        let fs = RATE;
+    pub fn new(cfg: &Config, fs: f32, channels: usize) -> Self {
+        let n = channels;
         Self {
+            channels,
             output_gain: db_to_lin(cfg.output_gain_db),
-            lookahead: Lookahead::new(),
-            noise: NoiseReducer::new(fs, &cfg.noise_reduction),
-            pop: PopFilter::new(fs, &cfg.pop_filter),
+            lookahead: Lookahead::new(fs, n),
+            noise: NoiseReducer::new(fs, &cfg.noise_reduction, n),
+            pop: PopFilter::new(fs, &cfg.pop_filter, n),
             gate: Gate::new(fs, &cfg.gate),
             breath: BreathReducer::new(fs, &cfg.breath),
             leveler: Leveler::new(fs, &cfg.leveler),
-            eq_corrective: Equalizer::new(fs, &cfg.eq_corrective),
-            auto_tone: AutoTone::new(fs, &cfg.auto_tone),
-            dynamic_eq: DynamicEq::new(fs, &cfg.dynamic_eq),
+            eq_corrective: Equalizer::new(fs, &cfg.eq_corrective, n),
+            auto_tone: AutoTone::new(fs, &cfg.auto_tone, n),
+            dynamic_eq: DynamicEq::new(fs, &cfg.dynamic_eq, n),
             compressor: Compressor::new(fs, &cfg.compressor),
             opto: OptoCompressor::new(fs, &cfg.opto),
-            eq_tone: Equalizer::new(fs, &cfg.eq_tone),
-            multiband: Multiband::new(fs, &cfg.multiband),
-            exciter: Exciter::new(fs, &cfg.exciter),
-            saturator: Saturator::new(fs, &cfg.saturation),
-            eq_master: Equalizer::new(fs, &cfg.eq_master),
-            master_multiband: Multiband::mastering(fs, &cfg.master_multiband),
-            guard: NoiseGuard::new(fs, &cfg.noise_guard),
-            limiter: Limiter::new(fs, &cfg.limiter),
+            eq_tone: Equalizer::new(fs, &cfg.eq_tone, n),
+            multiband: Multiband::new(fs, &cfg.multiband, n),
+            exciter: Exciter::new(fs, &cfg.exciter, n),
+            saturator: Saturator::new(fs, &cfg.saturation, n),
+            eq_master: Equalizer::new(fs, &cfg.eq_master, n),
+            master_multiband: Multiband::mastering(fs, &cfg.master_multiband, n),
+            guard: NoiseGuard::new(fs, &cfg.noise_guard, n),
+            limiter: Limiter::new(fs, &cfg.limiter, n),
         }
     }
 
@@ -171,41 +292,45 @@ impl Chain {
         self.auto_tone.adopt(&old.auto_tone);
     }
 
-    fn process(&mut self, frame: &mut [f32; FRAME], vad: f32) -> Stats {
+    fn process(&mut self, buf: &mut [f32], vad: f32) -> Stats {
         let mut st = Stats::default();
         self.auto_tone.update();
-        let vad = self.lookahead.push(frame, vad);
-        for s in frame.iter_mut() {
-            let mut v = self.noise.process(*s, vad);
-            v = self.pop.process(v);
+        let vad = self.lookahead.push(buf, vad);
+        for s in buf.chunks_exact_mut(self.channels) {
+            self.noise.process(s, vad);
+            self.pop.process(s);
             st.pop_gr = st.pop_gr.max(self.pop.gain_reduction_db);
-            v = self.gate.process(v, vad);
-            v = self.breath.process(v, self.gate.silence_samples);
+            self.gate.process(s, vad);
+            self.breath.process(s, self.gate.silence_samples);
             st.breath_active |= self.breath.active;
-            v = self.leveler.process(v, self.gate.open && vad > 0.8);
-            v = self.eq_corrective.process(v);
-            v = self.auto_tone.process(v, self.gate.open && vad > 0.6);
-            v = self.dynamic_eq.process(v);
+            self.leveler.process(s, self.gate.open && vad > 0.8);
+            self.eq_corrective.process(s);
+            self.auto_tone.process(s, self.gate.open && vad > 0.6);
+            self.dynamic_eq.process(s);
             st.dyn_gr = st.dyn_gr.max(self.dynamic_eq.max_reduction_db);
-            v = self.compressor.process(v);
+            self.compressor.process(s);
             st.comp_gr = st.comp_gr.max(self.compressor.gain_reduction_db);
-            v = self.opto.process(v);
+            self.opto.process(s);
             st.opto_gr = st.opto_gr.max(self.opto.gain_reduction_db);
-            v = self.eq_tone.process(v);
-            v = self.multiband.process(v);
+            self.eq_tone.process(s);
+            self.multiband.process(s);
             st.mb_gr = st.mb_gr.max(self.multiband.max_reduction_db());
-            v = self.exciter.process(v);
-            v = self.saturator.process(v);
-            v = self.eq_master.process(v);
-            v = self.master_multiband.process(v);
+            self.exciter.process(s);
+            self.saturator.process(s);
+            self.eq_master.process(s);
+            self.master_multiband.process(s);
             st.master_gr = st.master_gr.max(self.master_multiband.max_reduction_db());
-            v = self.guard.process(v, self.gate.open, vad > 0.5);
+            self.guard.process(s, self.gate.open, vad > 0.5);
             st.guard_gr = st.guard_gr.max(self.guard.reduction_db);
-            v = self.limiter.process(v * self.output_gain);
+            scale(s, self.output_gain);
+            self.limiter.process(s);
             st.lim_gr = st.lim_gr.max(self.limiter.gain_reduction_db);
-            let v = if v.is_finite() { v } else { 0.0 };
-            st.out_peak = st.out_peak.max(v.abs());
-            *s = v;
+            for v in s.iter_mut() {
+                if !v.is_finite() {
+                    *v = 0.0;
+                }
+            }
+            st.out_peak = st.out_peak.max(peak(s));
         }
         st.nr_db = self.noise.reduction_db();
         st
@@ -213,18 +338,24 @@ impl Chain {
 }
 
 pub struct UpdateSlot {
+    fs: f32,
+    channels: usize,
     pending: Option<(FrontSettings, Box<Chain>)>,
     retired: Vec<Chain>,
 }
 
 pub type SharedUpdates = Arc<Mutex<UpdateSlot>>;
 
-pub fn new_update_slot() -> SharedUpdates {
-    Arc::new(Mutex::new(UpdateSlot { pending: None, retired: Vec::with_capacity(RETIRED_CAPACITY) }))
+pub fn new_update_slot(fs: f32, channels: usize) -> SharedUpdates {
+    Arc::new(Mutex::new(UpdateSlot { fs, channels, pending: None, retired: Vec::with_capacity(RETIRED_CAPACITY) }))
 }
 
 pub fn submit_update(slot: &SharedUpdates, cfg: &Config) {
-    let next = (FrontSettings::new(cfg), Box::new(Chain::new(cfg)));
+    let (fs, channels) = {
+        let s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        (s.fs, s.channels)
+    };
+    let next = (FrontSettings::new(cfg, fs, channels), Box::new(Chain::new(cfg, fs, channels)));
     let _garbage = {
         let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
         let stale = s.pending.replace(next);
@@ -234,12 +365,13 @@ pub fn submit_update(slot: &SharedUpdates, cfg: &Config) {
 }
 
 pub struct Processor {
+    channels: usize,
     front: Front,
     chain: Box<Chain>,
     fading: Option<Box<Chain>>,
     finished: Option<Box<Chain>>,
-    raw: [f32; FRAME],
-    old_out: [f32; FRAME],
+    raw: Vec<f32>,
+    old_out: Vec<f32>,
     updates: SharedUpdates,
     meters: Arc<Meters>,
     bypass: Arc<AtomicBool>,
@@ -247,13 +379,18 @@ pub struct Processor {
 
 impl Processor {
     pub fn new(cfg: &Config, updates: SharedUpdates, meters: Arc<Meters>, bypass: Arc<AtomicBool>) -> Self {
+        let (fs, channels) = {
+            let s = updates.lock().unwrap_or_else(|e| e.into_inner());
+            (s.fs, s.channels)
+        };
         Self {
-            front: Front { settings: FrontSettings::new(cfg), denoise: DenoiseState::new(), pcm_in: [0.0; FRAME], pcm_out: [0.0; FRAME] },
-            chain: Box::new(Chain::new(cfg)),
+            channels,
+            front: Front::new(FrontSettings::new(cfg, fs, channels), fs, channels),
+            chain: Box::new(Chain::new(cfg, fs, channels)),
             fading: None,
             finished: None,
-            raw: [0.0; FRAME],
-            old_out: [0.0; FRAME],
+            raw: vec![0.0; FRAME * channels],
+            old_out: vec![0.0; FRAME * channels],
             updates,
             meters,
             bypass,
@@ -280,29 +417,32 @@ impl Processor {
         }
     }
 
-    pub fn process(&mut self, frame: &mut [f32; FRAME]) {
+    pub fn process(&mut self, buf: &mut [f32]) {
         self.poll_updates();
-        self.raw.copy_from_slice(frame);
-        let in_peak = frame.iter().fold(0f32, |a, v| a.max(v.abs()));
-        let vad = self.front.process(frame);
+        self.raw.copy_from_slice(buf);
+        let in_peak = peak(buf);
+        let vad = self.front.process(buf);
+        let c = self.channels;
 
         let mut st = match self.fading.as_mut() {
             Some(old) => {
-                self.old_out.copy_from_slice(frame);
+                self.old_out.copy_from_slice(buf);
                 old.process(&mut self.old_out, vad);
-                let st = self.chain.process(frame, vad);
-                for (i, (v, o)) in frame.iter_mut().zip(self.old_out.iter()).enumerate() {
-                    let t = (i as f32 + 0.5) / FRAME as f32;
-                    *v = o + (*v - o) * t;
+                let st = self.chain.process(buf, vad);
+                for (t, (frame, old_frame)) in buf.chunks_exact_mut(c).zip(self.old_out.chunks_exact(c)).enumerate() {
+                    let w = (t as f32 + 0.5) / FRAME as f32;
+                    for (v, o) in frame.iter_mut().zip(old_frame) {
+                        *v = o + (*v - o) * w;
+                    }
                 }
                 self.finished = self.fading.take();
                 st
             }
-            None => self.chain.process(frame, vad),
+            None => self.chain.process(buf, vad),
         };
 
         if self.bypass.load(Ordering::Relaxed) {
-            frame.copy_from_slice(&self.raw);
+            buf.copy_from_slice(&self.raw);
             st.out_peak = in_peak;
         }
 

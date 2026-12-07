@@ -361,12 +361,24 @@ impl Default for LimiterCfg {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelMode {
+    #[default]
+    Automatic,
+    Mono,
+    Stereo,
+    Surround51,
+    Surround71,
+    Single(u8),
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
     pub input_device: Option<DeviceRef>,
     pub output_device: Option<DeviceRef>,
-    pub input_channel: i32,
+    pub channels: ChannelMode,
     pub buffer_ms: f32,
     pub preset: String,
     pub input_gain_db: f32,
@@ -398,7 +410,7 @@ impl Default for Config {
         Self {
             input_device: None,
             output_device: None,
-            input_channel: -1,
+            channels: ChannelMode::Automatic,
             buffer_ms: 30.0,
             preset: String::new(),
             input_gain_db: 0.0,
@@ -440,7 +452,13 @@ impl Config {
             return Ok(None);
         }
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let cfg = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let value: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut cfg: Config = serde_json::from_value(value.clone()).with_context(|| format!("parsing {}", path.display()))?;
+        if value.get("channels").is_none() {
+            if let Some(n) = value.get("input_channel").and_then(|v| v.as_i64()).filter(|n| (0..=u8::MAX as i64).contains(n)) {
+                cfg.channels = ChannelMode::Single(n as u8);
+            }
+        }
         Ok(Some(cfg))
     }
 

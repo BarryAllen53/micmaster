@@ -1,16 +1,19 @@
+use crate::channels::{describe, Mapping};
 use crate::config::{Config, DeviceRef};
-use crate::dsp::chain::{new_update_slot, submit_update, Processor, SharedUpdates, FRAME, RATE};
+use crate::dsp::chain::{new_update_slot, submit_update, Processor, SharedUpdates, FRAME};
 use crate::dsp::resampler::Resampler;
 use crate::meters::Meters;
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig, SupportedStreamConfigRange};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Fault = Arc<Mutex<Option<String>>>;
+
+const MAX_RATE: u32 = 192_000;
 
 pub fn device_label(d: &Device) -> String {
     d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "Unknown device".to_string())
@@ -38,6 +41,61 @@ fn find(devices: Vec<Device>, wanted: &DeviceRef) -> Option<Device> {
     devices.into_iter().nth(pos)
 }
 
+fn quality(f: SampleFormat) -> Option<u8> {
+    Some(match f {
+        SampleFormat::F32 => 9,
+        SampleFormat::F64 => 8,
+        SampleFormat::I32 => 7,
+        SampleFormat::U32 => 6,
+        SampleFormat::I24 => 5,
+        SampleFormat::I16 => 4,
+        SampleFormat::U16 => 3,
+        SampleFormat::I8 => 2,
+        SampleFormat::U8 => 1,
+        _ => return None,
+    })
+}
+
+fn format_label(f: SampleFormat) -> &'static str {
+    match f {
+        SampleFormat::F32 => "32-bit float",
+        SampleFormat::F64 => "64-bit float",
+        SampleFormat::I32 | SampleFormat::U32 => "32-bit",
+        SampleFormat::I24 => "24-bit",
+        SampleFormat::I16 | SampleFormat::U16 => "16-bit",
+        _ => "8-bit",
+    }
+}
+
+fn best_rate(r: &SupportedStreamConfigRange) -> u32 {
+    r.max_sample_rate().min(MAX_RATE).max(r.min_sample_rate())
+}
+
+fn best_input(device: &Device) -> Result<SupportedStreamConfig> {
+    let ranges: Vec<SupportedStreamConfigRange> =
+        device.supported_input_configs().map(|it| it.filter(|r| quality(r.sample_format()).is_some()).collect()).unwrap_or_default();
+    let best = ranges.iter().max_by_key(|r| (best_rate(r), r.channels(), quality(r.sample_format()))).and_then(|r| r.try_with_sample_rate(best_rate(r)));
+    match best {
+        Some(c) => Ok(c),
+        None => device.default_input_config().context("querying input format"),
+    }
+}
+
+fn best_output(device: &Device, rate: u32, channels: u16) -> Result<SupportedStreamConfig> {
+    let default = device.default_output_config().context("querying output format")?;
+    let ranges: Vec<SupportedStreamConfigRange> =
+        device.supported_output_configs().map(|it| it.filter(|r| quality(r.sample_format()).is_some()).collect()).unwrap_or_default();
+    let wanted = if channels == 1 { default.channels() } else { channels };
+    let pick = |fits: &dyn Fn(u16) -> bool| {
+        ranges
+            .iter()
+            .filter(|r| fits(r.channels()) && r.min_sample_rate() <= rate && rate <= r.max_sample_rate())
+            .max_by_key(|r| (r.channels(), quality(r.sample_format())))
+            .and_then(|r| r.try_with_sample_rate(rate))
+    };
+    Ok(pick(&|c| c == wanted).or_else(|| pick(&|c| c == default.channels())).or_else(|| pick(&|_| true)).unwrap_or(default))
+}
+
 pub struct Engine {
     _input: Stream,
     _output: Stream,
@@ -47,26 +105,35 @@ pub struct Engine {
 }
 
 struct InputSide {
-    resampler: Resampler,
-    step: f64,
-    frame: [f32; FRAME],
+    mapping: Mapping,
+    device_frame: Vec<f32>,
+    buf: Vec<f32>,
     filled: usize,
     processor: Processor,
     producer: HeapProd<f32>,
 }
 
 impl InputSide {
-    fn handle(&mut self, mono: &[f32]) {
-        let Self { resampler, step, frame, filled, processor, producer } = self;
-        resampler.push(mono, *step, |s| {
-            frame[*filled] = s;
-            *filled += 1;
-            if *filled == FRAME {
-                *filled = 0;
-                processor.process(frame);
-                producer.push_slice(frame);
+    fn handle<T>(&mut self, data: &[T])
+    where
+        T: SizedSample,
+        f32: FromSample<T>,
+    {
+        let device_channels = self.mapping.from;
+        let c = self.mapping.to;
+        for frame in data.chunks_exact(device_channels) {
+            for (d, s) in self.device_frame.iter_mut().zip(frame) {
+                *d = f32::from_sample(*s);
             }
-        });
+            let at = self.filled * c;
+            self.mapping.apply(&self.device_frame, &mut self.buf[at..at + c]);
+            self.filled += 1;
+            if self.filled == FRAME {
+                self.filled = 0;
+                self.processor.process(&mut self.buf);
+                self.producer.push_slice(&self.buf);
+            }
+        }
     }
 }
 
@@ -74,30 +141,37 @@ struct OutputSide {
     resampler: Resampler,
     base_step: f64,
     consumer: HeapCons<f32>,
+    channels: usize,
     target: f32,
     fill_avg: f32,
     primed: bool,
-    last: f32,
+    last: Vec<f32>,
+    frame: Vec<f32>,
+    mapping: Mapping,
+    mapped: Vec<f32>,
+    rate: f32,
     meters: Arc<Meters>,
 }
 
 impl OutputSide {
-    fn next_block(&mut self, frames: usize, mut write: impl FnMut(f32)) {
-        let mut fill = self.consumer.occupied_len() as f32;
-        self.meters.buffer_ms.set(fill / RATE * 1000.0);
+    fn next_block(&mut self, frames: usize, mut write: impl FnMut(&[f32])) {
+        let c = self.channels;
+        let mut fill = (self.consumer.occupied_len() / c) as f32;
+        self.meters.buffer_ms.set(fill / self.rate * 1000.0);
         if !self.primed {
             if fill >= self.target {
                 self.primed = true;
                 self.fill_avg = fill;
             } else {
+                self.mapped.fill(0.0);
                 for _ in 0..frames {
-                    write(0.0);
+                    write(&self.mapped);
                 }
                 return;
             }
         }
         if fill > self.target * 4.0 {
-            self.consumer.skip((fill - self.target) as usize);
+            self.consumer.skip((fill - self.target) as usize * c);
             fill = self.target;
             self.fill_avg = self.target;
         }
@@ -106,20 +180,21 @@ impl OutputSide {
         let step = self.base_step * (1.0 + 0.005 * err);
         let mut underrun = false;
         for _ in 0..frames {
-            let consumer = &mut self.consumer;
-            let last = &mut self.last;
-            let y = self.resampler.pull(step, || match consumer.try_pop() {
-                Some(s) => {
-                    *last = s;
-                    s
-                }
-                None => {
+            let Self { resampler, consumer, last, frame, .. } = self;
+            resampler.pull(step, frame, |s| {
+                if consumer.occupied_len() >= c {
+                    consumer.pop_slice(s);
+                    last.copy_from_slice(s);
+                } else {
                     underrun = true;
-                    *last *= 0.95;
-                    *last
+                    for (v, l) in s.iter_mut().zip(last.iter_mut()) {
+                        *l *= 0.95;
+                        *v = *l;
+                    }
                 }
             });
-            write(y);
+            self.mapping.apply(&self.frame, &mut self.mapped);
+            write(&self.mapped);
         }
         if underrun {
             self.primed = false;
@@ -135,30 +210,13 @@ fn report(e: cpal::Error, label: &str, fault: &Fault, meters: &Meters) {
     }
 }
 
-fn build_input<T>(device: &Device, config: StreamConfig, channel: i32, mut side: InputSide, fault: Fault, meters: Arc<Meters>) -> Result<Stream>
+fn build_input<T>(device: &Device, config: StreamConfig, mut side: InputSide, fault: Fault, meters: Arc<Meters>) -> Result<Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
-    let channels = config.channels as usize;
-    let pick = (channel >= 0 && (channel as usize) < channels).then_some(channel as usize);
-    let mut mono: Vec<f32> = Vec::with_capacity(16384);
-    let stream = device.build_input_stream(
-        config,
-        move |data: &[T], _: &cpal::InputCallbackInfo| {
-            mono.clear();
-            for frame in data.chunks(channels) {
-                let v = match pick {
-                    Some(c) => f32::from_sample(frame[c]),
-                    None => frame.iter().map(|&s| f32::from_sample(s)).sum::<f32>() / channels as f32,
-                };
-                mono.push(v);
-            }
-            side.handle(&mono);
-        },
-        move |e| report(e, "Input", &fault, &meters),
-        None,
-    )?;
+    let stream =
+        device.build_input_stream(config, move |data: &[T], _: &cpal::InputCallbackInfo| side.handle(data), move |e| report(e, "Input", &fault, &meters), None)?;
     Ok(stream)
 }
 
@@ -172,10 +230,9 @@ where
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             let frames = data.len() / channels;
             let mut idx = 0;
-            side.next_block(frames, |v| {
-                let s = T::from_sample(v);
-                for slot in &mut data[idx..idx + channels] {
-                    *slot = s;
+            side.next_block(frames, |frame| {
+                for (slot, v) in data[idx..idx + channels].iter_mut().zip(frame) {
+                    *slot = T::from_sample(*v);
                 }
                 idx += channels;
             });
@@ -192,6 +249,7 @@ macro_rules! dispatch {
             SampleFormat::F32 => $f::<f32>($($arg),*),
             SampleFormat::F64 => $f::<f64>($($arg),*),
             SampleFormat::I16 => $f::<i16>($($arg),*),
+            SampleFormat::I24 => $f::<cpal::I24>($($arg),*),
             SampleFormat::I32 => $f::<i32>($($arg),*),
             SampleFormat::I8 => $f::<i8>($($arg),*),
             SampleFormat::U8 => $f::<u8>($($arg),*),
@@ -210,48 +268,70 @@ impl Engine {
         let input = find(list_inputs(&host), in_ref).ok_or_else(|| anyhow!("input device \"{}\" not found", in_ref.name))?;
         let output = find(list_outputs(&host), out_ref).ok_or_else(|| anyhow!("output device \"{}\" not found", out_ref.name))?;
 
-        let in_sup = input.default_input_config().context("querying input format")?;
-        let out_sup = output.default_output_config().context("querying output format")?;
+        let in_sup = best_input(&input)?;
+        if in_sup.channels() == 0 {
+            bail!("the input device reports zero channels");
+        }
+        let in_mapping = Mapping::for_input(cfg.channels, in_sup.channels() as usize);
+        let channels = in_mapping.to;
+        let rate = in_sup.sample_rate();
+        let out_sup = best_output(&output, rate, channels as u16)?;
+        if out_sup.channels() == 0 {
+            bail!("the output device reports zero channels");
+        }
         let in_cfg = in_sup.config();
         let out_cfg = out_sup.config();
-        if in_cfg.channels == 0 || out_cfg.channels == 0 {
-            bail!("device reports zero channels");
-        }
-        let in_rate = in_cfg.sample_rate as f32;
+        let fs = rate as f32;
         let out_rate = out_cfg.sample_rate as f32;
 
-        let target = (cfg.buffer_ms.clamp(5.0, 500.0) * 0.001 * RATE).max(FRAME as f32);
-        let ring = HeapRb::<f32>::new((target as usize) * 8 + FRAME * 8);
+        let target = (cfg.buffer_ms.clamp(5.0, 500.0) * 0.001 * fs).max(FRAME as f32);
+        let ring = HeapRb::<f32>::new(((target as usize) * 8 + FRAME * 8) * channels);
         let (producer, consumer) = ring.split();
         let fault: Fault = Arc::new(Mutex::new(None));
-        let updates = new_update_slot();
+        let updates = new_update_slot(fs, channels);
 
         let input_side = InputSide {
-            resampler: Resampler::new(in_rate, RATE),
-            step: (in_rate / RATE) as f64,
-            frame: [0.0; FRAME],
+            device_frame: vec![0.0; in_mapping.from],
+            buf: vec![0.0; FRAME * channels],
             filled: 0,
             processor: Processor::new(cfg, updates.clone(), meters.clone(), bypass),
             producer,
+            mapping: in_mapping,
         };
+        let out_channels = out_cfg.channels as usize;
         let output_side = OutputSide {
-            resampler: Resampler::new(RATE, out_rate),
-            base_step: (RATE / out_rate) as f64,
+            resampler: Resampler::new(fs, out_rate, channels),
+            base_step: (fs / out_rate) as f64,
             consumer,
+            channels,
             target,
             fill_avg: 0.0,
             primed: false,
-            last: 0.0,
+            last: vec![0.0; channels],
+            frame: vec![0.0; channels],
+            mapping: Mapping::new(channels, out_channels),
+            mapped: vec![0.0; out_channels],
+            rate: fs,
             meters: meters.clone(),
         };
 
-        let in_stream = dispatch!(in_sup.sample_format(), build_input, &input, in_cfg, cfg.input_channel, input_side, fault.clone(), meters.clone())
-            .context("opening input stream")?;
+        let in_stream = dispatch!(in_sup.sample_format(), build_input, &input, in_cfg, input_side, fault.clone(), meters.clone()).context("opening input stream")?;
         let out_stream = dispatch!(out_sup.sample_format(), build_output, &output, out_cfg, output_side, fault.clone(), meters).context("opening output stream")?;
         out_stream.play().context("starting output")?;
         in_stream.play().context("starting input")?;
 
-        let description = format!("{} at {} hertz to {} at {} hertz", device_label(&input), in_cfg.sample_rate, device_label(&output), out_cfg.sample_rate);
+        let description = format!(
+            "{}, {}, {} hertz, {}, processed as {}, to {}, {}, {} hertz, {}",
+            device_label(&input),
+            describe(in_sup.channels() as usize),
+            rate,
+            format_label(in_sup.sample_format()),
+            describe(channels),
+            device_label(&output),
+            describe(out_channels),
+            out_sup.sample_rate(),
+            format_label(out_sup.sample_format()),
+        );
         Ok(Self { _input: in_stream, _output: out_stream, updates, fault, description })
     }
 

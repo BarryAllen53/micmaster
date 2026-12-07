@@ -4,6 +4,22 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-07
+
+### Added
+
+- Stereo, 5.1 and 7.1 microphones are processed with all their channels instead of being mixed to mono. Every effect handles the channels together, so the gate, compressors, leveler and limiter change all of them by the same amount and the stereo image stays in place.
+- **Channels** setting in General: Automatic, Mono, Stereo, 5.1 surround, 7.1 surround, or one channel of the microphone. It replaces Microphone channel; an old choice is kept.
+- On and off switches in General for the noise gate, the breath and mouth noise reducer, the background noise guard, the pop filter, the leveler and auto tone balance, next to the noise reduction switch.
+- The status box shows the channels, sample rate and bit depth of both devices.
+- Claude Security checks for pull requests and a weekly scan in GitHub Actions.
+
+### Changed
+
+- The microphone is opened at its best format: the highest sample rate up to 192 kHz, all channels and the best bit depth, with 24-bit and 32-bit formats supported. Processing runs at the microphone's own rate, with no resampling on the way in.
+- Higher quality resampling to the output device.
+- The output device gets the same channel count when it supports it. Otherwise the sound is folded down or spread out to its channels.
+
 ## [1.4.0] - 2026-12-07
 
 ### Added
@@ -50,7 +66,8 @@ First public release.
 - Live status with levels, voice detection, gate state, detected tone and the reduction of every effect.
 - Settings that apply instantly and are saved automatically, with `--config` for separate profiles.
 
-[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/BarryAllen53/micmaster/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/BarryAllen53/micmaster/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/BarryAllen53/micmaster/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/BarryAllen53/micmaster/releases/tag/v1.2.0

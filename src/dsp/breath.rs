@@ -1,4 +1,4 @@
-use super::{db_to_lin, pow_to_db, time_coef};
+use super::{db_to_lin, pow_to_db, power, scale, time_coef};
 use crate::config::BreathCfg;
 
 const AUDIBLE_DB: f32 = -70.0;
@@ -32,17 +32,17 @@ impl BreathReducer {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32, silence_samples: u32) -> f32 {
+    pub fn process(&mut self, x: &mut [f32], silence_samples: u32) {
         if !self.enabled {
             self.active = false;
-            return x;
+            return;
         }
-        self.power = self.level_coef * self.power + (1.0 - self.level_coef) * x * x;
+        self.power = self.level_coef * self.power + (1.0 - self.level_coef) * power(x);
         let reducing = silence_samples > self.after_speech;
         self.active = reducing && pow_to_db(self.power) > AUDIBLE_DB;
         let target = if reducing { self.floor } else { 1.0 };
         let coef = if target < self.gain { self.fall } else { self.rise };
         self.gain = coef * self.gain + (1.0 - coef) * target;
-        x * self.gain
+        scale(x, self.gain);
     }
 }

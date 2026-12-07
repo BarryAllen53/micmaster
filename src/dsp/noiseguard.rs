@@ -1,5 +1,5 @@
 use super::filters::Lr4;
-use super::{db_to_lin, pow_to_db, time_coef};
+use super::{db_to_lin, pow_to_db, power, time_coef};
 use crate::config::NoiseGuardCfg;
 
 const SPLIT_HZ: f32 = 250.0;
@@ -17,8 +17,10 @@ struct Band {
 
 pub struct NoiseGuard {
     enabled: bool,
-    split_low: Lr4,
-    split_high: Lr4,
+    split_low: Vec<Lr4>,
+    split_high: Vec<Lr4>,
+    lows: Vec<f32>,
+    highs: Vec<f32>,
     bands: [Band; 2],
     power_coef: f32,
     floor_fall: f32,
@@ -31,12 +33,14 @@ pub struct NoiseGuard {
 }
 
 impl NoiseGuard {
-    pub fn new(fs: f32, c: &NoiseGuardCfg) -> Self {
+    pub fn new(fs: f32, c: &NoiseGuardCfg, channels: usize) -> Self {
         let band = Band { power: 0.0, floor: START_FLOOR, reduction_db: 0.0 };
         Self {
             enabled: c.enabled,
-            split_low: Lr4::lowpass(fs, SPLIT_HZ),
-            split_high: Lr4::highpass(fs, SPLIT_HZ),
+            split_low: vec![Lr4::lowpass(fs, SPLIT_HZ); channels],
+            split_high: vec![Lr4::highpass(fs, SPLIT_HZ); channels],
+            lows: vec![0.0; channels],
+            highs: vec![0.0; channels],
             bands: [band; 2],
             power_coef: time_coef(fs, 20.0),
             floor_fall: time_coef(fs, 60.0),
@@ -54,9 +58,9 @@ impl NoiseGuard {
     }
 
     #[inline]
-    fn band_gain(&self, band: &mut Band, v: f32, track: bool, cap: f32) -> f32 {
+    fn band_gain(&self, band: &mut Band, p: f32, track: bool, cap: f32) -> f32 {
         let k = self.power_coef;
-        band.power = k * band.power + (1.0 - k) * v * v;
+        band.power = k * band.power + (1.0 - k) * p;
         if track {
             if band.power < band.floor {
                 band.floor = self.floor_fall * band.floor + (1.0 - self.floor_fall) * band.power;
@@ -76,19 +80,23 @@ impl NoiseGuard {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32, open: bool, speech: bool) -> f32 {
+    pub fn process(&mut self, x: &mut [f32], open: bool, speech: bool) {
         if !self.enabled {
             self.reduction_db = 0.0;
-            return x;
+            return;
         }
-        let low = self.split_low.process(x);
-        let high = self.split_high.process(x);
+        for (i, v) in x.iter().enumerate() {
+            self.lows[i] = self.split_low[i].process(*v);
+            self.highs[i] = self.split_high[i].process(*v);
+        }
         let cap = if speech { self.max_reduction_db * SPEECH_CAP_SHARE } else { self.max_reduction_db };
         let mut bands = self.bands;
-        let g_low = self.band_gain(&mut bands[0], low, open, cap);
-        let g_high = self.band_gain(&mut bands[1], high, open, cap);
+        let g_low = self.band_gain(&mut bands[0], power(&self.lows), open, cap);
+        let g_high = self.band_gain(&mut bands[1], power(&self.highs), open, cap);
         self.bands = bands;
         self.reduction_db = bands[0].reduction_db.max(bands[1].reduction_db);
-        low * g_low + high * g_high
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = self.lows[i] * g_low + self.highs[i] * g_high;
+        }
     }
 }

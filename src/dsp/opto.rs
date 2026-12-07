@@ -1,4 +1,4 @@
-use super::{db_to_lin, pow_to_db, time_coef};
+use super::{db_to_lin, pow_to_db, power, scale, time_coef};
 use crate::config::OptoCfg;
 
 const KNEE_DB: f32 = 8.0;
@@ -55,12 +55,12 @@ impl OptoCompressor {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process(&mut self, x: &mut [f32]) {
         if !self.enabled {
             self.gain_reduction_db = 0.0;
-            return x;
+            return;
         }
-        self.power = self.rms_coef * self.power + (1.0 - self.rms_coef) * x * x;
+        self.power = self.rms_coef * self.power + (1.0 - self.rms_coef) * power(x);
         let target = self.curve(pow_to_db(self.power));
         let c = if target > self.fast { self.attack } else { self.fast_release };
         self.fast = c * self.fast + (1.0 - c) * target;
@@ -68,7 +68,6 @@ impl OptoCompressor {
         self.slow = s * self.slow + (1.0 - s) * target;
         let reduction = self.fast.max(self.slow);
         self.gain_reduction_db = reduction;
-        let wet = x * db_to_lin(-reduction);
-        (x + (wet - x) * self.mix) * self.makeup
+        scale(x, (1.0 + (db_to_lin(-reduction) - 1.0) * self.mix) * self.makeup);
     }
 }

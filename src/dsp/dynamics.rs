@@ -1,5 +1,5 @@
 use super::resampler::hermite;
-use super::{db_to_lin, lin_to_db, pow_to_db, time_coef};
+use super::{db_to_lin, lin_to_db, peak, pow_to_db, power, scale, time_coef};
 use crate::config::{CompressorCfg, GateCfg, LevelerCfg, LimiterCfg};
 use std::collections::VecDeque;
 
@@ -53,12 +53,19 @@ impl Compressor {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn gain(&mut self, key: f32) -> f32 {
         if !self.enabled {
-            return x;
+            return 1.0;
         }
-        let g = self.reduction_for(x);
-        x * g * self.makeup
+        self.reduction_for(key) * self.makeup
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: &mut [f32]) {
+        if self.enabled {
+            let g = self.gain(peak(x));
+            scale(x, g);
+        }
     }
 }
 
@@ -160,8 +167,8 @@ impl Gate {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32, vad: f32) -> f32 {
-        let a = x.abs();
+    pub fn process(&mut self, x: &mut [f32], vad: f32) {
+        let a = peak(x);
         let c = if a > self.env { self.env_attack } else { self.env_release };
         self.env = c * self.env + (1.0 - c) * a;
         let level = lin_to_db(self.env);
@@ -177,7 +184,7 @@ impl Gate {
         }
         if !self.enabled {
             self.open = true;
-            return x;
+            return;
         }
         if self.use_vad {
             if voice && level > self.open_threshold - VOICE_MARGIN_DB {
@@ -203,7 +210,8 @@ impl Gate {
         if target == 0.0 && self.gain < SILENT_GAIN {
             self.gain = 0.0;
         }
-        x * self.gain * self.focus_gain(voice_level)
+        let g = self.gain * self.focus_gain(voice_level);
+        scale(x, g);
     }
 
     fn focus_gain(&mut self, level: f32) -> f32 {
@@ -266,21 +274,20 @@ impl Leveler {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32, speaking: bool) -> f32 {
+    pub fn process(&mut self, x: &mut [f32], speaking: bool) {
         if !self.enabled {
-            return x;
+            return;
         }
         if speaking {
-            self.power = self.rms_coef * self.power + (1.0 - self.rms_coef) * x * x;
+            self.power = self.rms_coef * self.power + (1.0 - self.rms_coef) * power(x);
             let level = pow_to_db(self.power);
-            if level < self.target - LEVELER_IGNORE_DB {
-                return x * db_to_lin(self.gain_db);
+            if level >= self.target - LEVELER_IGNORE_DB {
+                let want = (self.target - level).clamp(-self.max_cut, self.max_boost);
+                let coef = if want < self.gain_db { self.cut_coef } else { self.gain_coef };
+                self.gain_db = coef * self.gain_db + (1.0 - coef) * want;
             }
-            let want = (self.target - level).clamp(-self.max_cut, self.max_boost);
-            let coef = if want < self.gain_db { self.cut_coef } else { self.gain_coef };
-            self.gain_db = coef * self.gain_db + (1.0 - coef) * want;
         }
-        x * db_to_lin(self.gain_db)
+        scale(x, db_to_lin(self.gain_db));
     }
 }
 
@@ -290,7 +297,8 @@ pub struct Limiter {
     release: f32,
     len: usize,
     true_peak: bool,
-    history: [f32; 4],
+    channels: usize,
+    history: Vec<[f32; 4]>,
     delay: Vec<f32>,
     delay_pos: usize,
     window: Vec<f32>,
@@ -303,7 +311,7 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    pub fn new(fs: f32, c: &LimiterCfg) -> Self {
+    pub fn new(fs: f32, c: &LimiterCfg, channels: usize) -> Self {
         let len = ((c.lookahead_ms.max(0.1) * 0.001 * fs) as usize).max(1);
         Self {
             enabled: c.enabled,
@@ -311,8 +319,9 @@ impl Limiter {
             release: time_coef(fs, c.release_ms),
             len,
             true_peak: c.true_peak,
-            history: [0.0; 4],
-            delay: vec![0.0; len + 1],
+            channels,
+            history: vec![[0.0; 4]; channels],
+            delay: vec![0.0; (len + 1) * channels],
             delay_pos: 0,
             window: vec![1.0; len],
             pos: 0,
@@ -325,12 +334,16 @@ impl Limiter {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process(&mut self, x: &mut [f32]) {
         if !self.enabled {
-            return x;
+            return;
         }
-        self.history = [self.history[1], self.history[2], self.history[3], x];
-        let a = if self.true_peak { [0.25f32, 0.5, 0.75].iter().fold(x.abs(), |m, &t| m.max(hermite(&self.history, t).abs())) } else { x.abs() };
+        let mut a = 0f32;
+        for (h, &v) in self.history.iter_mut().zip(x.iter()) {
+            *h = [h[1], h[2], h[3], v];
+            let p = if self.true_peak { [0.25f32, 0.5, 0.75].iter().fold(v.abs(), |m, &t| m.max(hermite(h, t).abs())) } else { v.abs() };
+            a = a.max(p);
+        }
         let req = if a > self.ceiling { self.ceiling / a } else { 1.0 };
         while matches!(self.minq.back(), Some(&(_, v)) if v >= req) {
             self.minq.pop_back();
@@ -346,10 +359,13 @@ impl Limiter {
         self.window[self.pos] = self.held;
         let g = ((self.sum / self.len as f64) as f32).min(1.0);
         self.pos = (self.pos + 1) % self.len;
-        let delayed = self.delay[self.delay_pos];
-        self.delay[self.delay_pos] = x;
-        self.delay_pos = (self.delay_pos + 1) % self.delay.len();
+        let base = self.delay_pos * self.channels;
+        for (slot, v) in self.delay[base..base + self.channels].iter_mut().zip(x.iter_mut()) {
+            let delayed = *slot;
+            *slot = *v;
+            *v = (delayed * g).clamp(-self.ceiling, self.ceiling);
+        }
+        self.delay_pos = (self.delay_pos + 1) % (self.len + 1);
         self.gain_reduction_db = 0.0 - lin_to_db(g);
-        (delayed * g).clamp(-self.ceiling, self.ceiling)
     }
 }

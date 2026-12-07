@@ -1,5 +1,5 @@
 use super::filters::Biquad;
-use super::time_coef;
+use super::{mean, time_coef};
 use crate::config::AutoToneCfg;
 
 const BANDS: usize = 4;
@@ -39,7 +39,7 @@ pub struct AutoTone {
     reference: Meter,
     voiced_samples: u32,
     warmup: u32,
-    filters: [Biquad; BANDS],
+    filters: Vec<[Biquad; BANDS]>,
     pub corrections_db: [f32; BANDS],
 }
 
@@ -53,7 +53,7 @@ fn shape(fs: f32, i: usize, gain_db: f32) -> Biquad {
 }
 
 impl AutoTone {
-    pub fn new(fs: f32, c: &AutoToneCfg) -> Self {
+    pub fn new(fs: f32, c: &AutoToneCfg, channels: usize) -> Self {
         Self {
             enabled: c.enabled,
             fs,
@@ -65,7 +65,7 @@ impl AutoTone {
             reference: Meter::new(fs, REFERENCE),
             voiced_samples: 0,
             warmup: (WARMUP_SECONDS * fs) as u32,
-            filters: [0, 1, 2, 3].map(|i| shape(fs, i, 0.0)),
+            filters: vec![[0, 1, 2, 3].map(|i| shape(fs, i, 0.0)); channels],
             corrections_db: [0.0; BANDS],
         }
     }
@@ -105,23 +105,28 @@ impl AutoTone {
     fn update_filters(&mut self) {
         for i in 0..BANDS {
             let next = shape(self.fs, i, self.corrections_db[i]);
-            self.filters[i] = self.filters[i].retuned(&next);
+            for set in &mut self.filters {
+                set[i] = set[i].retuned(&next);
+            }
         }
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32, speaking: bool) -> f32 {
+    pub fn process(&mut self, x: &mut [f32], speaking: bool) {
         if !self.enabled {
-            return x;
+            return;
         }
         let k = self.coef;
-        self.reference.measure(x, k, speaking);
-        for m in &mut self.meters {
-            m.measure(x, k, speaking);
+        let m = mean(x);
+        self.reference.measure(m, k, speaking);
+        for meter in &mut self.meters {
+            meter.measure(m, k, speaking);
         }
         if speaking {
             self.voiced_samples = self.voiced_samples.saturating_add(1);
         }
-        self.filters.iter_mut().fold(x, |acc, f| f.process(acc))
+        for (v, set) in x.iter_mut().zip(self.filters.iter_mut()) {
+            *v = set.iter_mut().fold(*v, |acc, f| f.process(acc));
+        }
     }
 }

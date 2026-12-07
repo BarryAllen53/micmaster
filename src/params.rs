@@ -1,4 +1,4 @@
-use crate::config::{CompressorCfg, Config, DynBand, EqBand, EqKind};
+use crate::config::{ChannelMode, CompressorCfg, Config, DynBand, EqBand, EqKind};
 
 type Getter = Box<dyn Fn(&Config) -> f32>;
 type Setter = Box<dyn Fn(&mut Config, f32)>;
@@ -32,7 +32,47 @@ pub struct Section {
 
 const ON_OFF: &[&str] = &["Off", "On"];
 const EQ_TYPES: &[&str] = &["Peak", "Low shelf", "High shelf", "Low pass", "High pass"];
-const CHANNELS: &[&str] = &["Mix all channels", "Channel 1", "Channel 2", "Channel 3", "Channel 4", "Channel 5", "Channel 6", "Channel 7", "Channel 8"];
+const CHANNELS: &[&str] = &[
+    "Automatic (all channels of the microphone)",
+    "Mono (all channels mixed)",
+    "Stereo",
+    "5.1 surround",
+    "7.1 surround",
+    "Channel 1 only",
+    "Channel 2 only",
+    "Channel 3 only",
+    "Channel 4 only",
+    "Channel 5 only",
+    "Channel 6 only",
+    "Channel 7 only",
+    "Channel 8 only",
+];
+
+fn channel_index(m: ChannelMode) -> f32 {
+    match m {
+        ChannelMode::Automatic => 0.0,
+        ChannelMode::Mono => 1.0,
+        ChannelMode::Stereo => 2.0,
+        ChannelMode::Surround51 => 3.0,
+        ChannelMode::Surround71 => 4.0,
+        ChannelMode::Single(n) => 5.0 + n as f32,
+    }
+}
+
+fn channel_mode(v: f32) -> ChannelMode {
+    match v.round() as i32 {
+        1 => ChannelMode::Mono,
+        2 => ChannelMode::Stereo,
+        3 => ChannelMode::Surround51,
+        4 => ChannelMode::Surround71,
+        n if n >= 5 => ChannelMode::Single((n - 5).min(7) as u8),
+        _ => ChannelMode::Automatic,
+    }
+}
+
+fn switch(name: &str, get: fn(&Config) -> bool, set: fn(&mut Config, bool)) -> Param {
+    Param::choice(name, ON_OFF, Box::new(move |c| if get(c) { 1.0 } else { 0.0 }), Box::new(move |c, v| set(c, v.round() >= 1.0)))
+}
 
 fn fmt_num(v: f32, decimals: usize) -> String {
     let s = format!("{v:.decimals$}");
@@ -299,30 +339,39 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
         Section::new(
             "General",
             vec![
-                Param::choice("Microphone channel", CHANNELS, Box::new(|c| (c.input_channel + 1).max(0) as f32), Box::new(|c, v| c.input_channel = v.round() as i32 - 1))
-                    .restart(),
+                Param::choice("Channels", CHANNELS, Box::new(|c| channel_index(c.channels)), Box::new(|c, v| c.channels = channel_mode(v))).restart(),
                 num!("Buffer (higher is safer, lower is less delay)", 10.0, 200.0, "ms", 0, |c| c.buffer_ms).restart(),
                 num!("Input gain", -24.0, 24.0, "dB", 1, |c| c.input_gain_db),
                 num!("Output gain", -24.0, 24.0, "dB", 1, |c| c.output_gain_db),
-                Param::choice(
+                switch(
                     "Noise reduction (AI suppression, hiss, hum and echo)",
-                    ON_OFF,
-                    Box::new(|c| if c.noise_suppression.enabled || c.noise_reduction.enabled { 1.0 } else { 0.0 }),
-                    Box::new(|c, v| {
-                        let on = v.round() >= 1.0;
+                    |c| c.noise_suppression.enabled || c.noise_reduction.enabled,
+                    |c, on| {
                         c.noise_suppression.enabled = on;
                         c.noise_reduction.enabled = on;
-                    }),
+                    },
                 ),
+                switch("Noise gate", |c| c.gate.enabled, |c, on| c.gate.enabled = on),
+                switch("Breath and mouth noise reducer", |c| c.breath.enabled, |c, on| c.breath.enabled = on),
+                switch("Background noise guard", |c| c.noise_guard.enabled, |c, on| c.noise_guard.enabled = on),
+                switch("Pop filter", |c| c.pop_filter.enabled, |c, on| c.pop_filter.enabled = on),
+                switch("Leveler", |c| c.leveler.enabled, |c, on| c.leveler.enabled = on),
+                switch("Auto tone balance", |c| c.auto_tone.enabled, |c, on| c.auto_tone.enabled = on),
             ],
             Box::new(|c| {
                 let d = Config::default();
-                c.input_channel = d.input_channel;
+                c.channels = d.channels;
                 c.buffer_ms = d.buffer_ms;
                 c.input_gain_db = d.input_gain_db;
                 c.output_gain_db = d.output_gain_db;
                 c.noise_suppression.enabled = d.noise_suppression.enabled;
                 c.noise_reduction.enabled = d.noise_reduction.enabled;
+                c.gate.enabled = d.gate.enabled;
+                c.breath.enabled = d.breath.enabled;
+                c.noise_guard.enabled = d.noise_guard.enabled;
+                c.pop_filter.enabled = d.pop_filter.enabled;
+                c.leveler.enabled = d.leveler.enabled;
+                c.auto_tone.enabled = d.auto_tone.enabled;
             }),
         ),
         toggle!(

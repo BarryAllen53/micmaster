@@ -9,23 +9,24 @@ pub struct Saturator {
     mix: f32,
     offset: f32,
     norm: f32,
-    dc: DcBlocker,
+    dc: Vec<DcBlocker>,
 }
 
 impl Saturator {
-    pub fn new(fs: f32, c: &SaturationCfg) -> Self {
+    pub fn new(fs: f32, c: &SaturationCfg, channels: usize) -> Self {
         let drive = c.drive.max(0.1);
         let offset = (drive * BIAS).tanh();
-        Self { enabled: c.enabled, drive, mix: c.mix.clamp(0.0, 1.0), offset, norm: 1.0 / (drive * (1.0 - offset * offset)), dc: DcBlocker::new(fs) }
+        Self { enabled: c.enabled, drive, mix: c.mix.clamp(0.0, 1.0), offset, norm: 1.0 / (drive * (1.0 - offset * offset)), dc: vec![DcBlocker::new(fs); channels] }
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process(&mut self, x: &mut [f32]) {
         if !self.enabled || self.mix <= 0.0 {
-            return x;
+            return;
         }
-        let wet = ((self.drive * (x + BIAS)).tanh() - self.offset) * self.norm;
-        let wet = self.dc.process(wet);
-        x + (wet - x) * self.mix
+        for (v, dc) in x.iter_mut().zip(self.dc.iter_mut()) {
+            let wet = dc.process(((self.drive * (*v + BIAS)).tanh() - self.offset) * self.norm);
+            *v += (wet - *v) * self.mix;
+        }
     }
 }

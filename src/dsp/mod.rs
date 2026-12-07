@@ -52,6 +52,26 @@ pub fn pow_to_db(power: f32) -> f32 {
 }
 
 #[inline]
+pub fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0f32, |a, v| a.max(v.abs()))
+}
+
+#[inline]
+pub fn power(x: &[f32]) -> f32 {
+    x.iter().fold(0f32, |a, v| a.max(v * v))
+}
+
+#[inline]
+pub fn mean(x: &[f32]) -> f32 {
+    x.iter().sum::<f32>() / x.len().max(1) as f32
+}
+
+#[inline]
+pub fn scale(x: &mut [f32], g: f32) {
+    x.iter_mut().for_each(|v| *v *= g);
+}
+
+#[inline]
 pub fn time_coef(fs: f32, ms: f32) -> f32 {
     if ms <= 0.0 {
         0.0

@@ -116,7 +116,7 @@ pub fn list(dir: &Path) -> Vec<Preset> {
 fn keep_personal(from: &Config, into: &mut Config) {
     into.input_device = from.input_device.clone();
     into.output_device = from.output_device.clone();
-    into.input_channel = from.input_channel;
+    into.channels = from.channels;
     into.buffer_ms = from.buffer_ms;
     into.input_gain_db = from.input_gain_db;
     into.output_gain_db = from.output_gain_db;

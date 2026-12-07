@@ -2,12 +2,19 @@ use super::filters::{Biquad, Lr4};
 use super::{db_to_lin, lin_to_db, time_coef};
 use crate::config::PopFilterCfg;
 
-pub struct PopFilter {
-    enabled: bool,
-    split_low: Lr4,
-    split_high: Lr4,
+#[derive(Clone, Copy)]
+struct Split {
+    low: Lr4,
+    high: Lr4,
     mid_hp: Biquad,
     mid_lp: Biquad,
+}
+
+pub struct PopFilter {
+    enabled: bool,
+    splits: Vec<Split>,
+    lows: Vec<f32>,
+    highs: Vec<f32>,
     sensitivity: f32,
     max_reduction: f32,
     env_attack: f32,
@@ -21,13 +28,15 @@ pub struct PopFilter {
 }
 
 impl PopFilter {
-    pub fn new(fs: f32, c: &PopFilterCfg) -> Self {
+    pub fn new(fs: f32, c: &PopFilterCfg, channels: usize) -> Self {
+        let f = c.frequency.clamp(60.0, 400.0);
+        let split =
+            Split { low: Lr4::lowpass(fs, f), high: Lr4::highpass(fs, f), mid_hp: Biquad::highpass(fs, 400.0, 0.707), mid_lp: Biquad::lowpass(fs, 3000.0, 0.707) };
         Self {
             enabled: c.enabled,
-            split_low: Lr4::lowpass(fs, c.frequency.clamp(60.0, 400.0)),
-            split_high: Lr4::highpass(fs, c.frequency.clamp(60.0, 400.0)),
-            mid_hp: Biquad::highpass(fs, 400.0, 0.707),
-            mid_lp: Biquad::lowpass(fs, 3000.0, 0.707),
+            splits: vec![split; channels],
+            lows: vec![0.0; channels],
+            highs: vec![0.0; channels],
             sensitivity: c.sensitivity_db,
             max_reduction: c.max_reduction_db.abs(),
             env_attack: time_coef(fs, 0.5),
@@ -48,22 +57,31 @@ impl PopFilter {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process(&mut self, x: &mut [f32]) {
         if !self.enabled {
             self.gain_reduction_db = 0.0;
-            return x;
+            return;
         }
-        let low = self.split_low.process(x);
-        let high = self.split_high.process(x);
-        let mid = self.mid_lp.process(self.mid_hp.process(x));
-        Self::follow(&mut self.low_env, low.abs(), self.env_attack, self.env_release);
-        Self::follow(&mut self.mid_env, mid.abs(), self.env_attack, self.env_release);
+        let mut low_peak = 0f32;
+        let mut mid_peak = 0f32;
+        for (i, (v, s)) in x.iter().zip(self.splits.iter_mut()).enumerate() {
+            let low = s.low.process(*v);
+            self.lows[i] = low;
+            self.highs[i] = s.high.process(*v);
+            low_peak = low_peak.max(low.abs());
+            mid_peak = mid_peak.max(s.mid_lp.process(s.mid_hp.process(*v)).abs());
+        }
+        Self::follow(&mut self.low_env, low_peak, self.env_attack, self.env_release);
+        Self::follow(&mut self.mid_env, mid_peak, self.env_attack, self.env_release);
         let low_db = lin_to_db(self.low_env);
         let excess = low_db - lin_to_db(self.mid_env) - self.sensitivity;
         let target = if low_db > -45.0 && excess > 0.0 { excess.min(self.max_reduction) } else { 0.0 };
         let c = if target > self.reduction_db { self.gain_attack } else { self.gain_release };
         self.reduction_db = c * self.reduction_db + (1.0 - c) * target;
         self.gain_reduction_db = self.reduction_db;
-        high + low * db_to_lin(-self.reduction_db)
+        let g = db_to_lin(-self.reduction_db);
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = self.highs[i] + self.lows[i] * g;
+        }
     }
 }

@@ -5,8 +5,8 @@ const BIAS: f32 = 0.08;
 
 pub struct Exciter {
     enabled: bool,
-    pre: Biquad,
-    post: Biquad,
+    pre: Vec<Biquad>,
+    post: Vec<Biquad>,
     drive: f32,
     offset: f32,
     norm: f32,
@@ -14,14 +14,14 @@ pub struct Exciter {
 }
 
 impl Exciter {
-    pub fn new(fs: f32, c: &ExciterCfg) -> Self {
+    pub fn new(fs: f32, c: &ExciterCfg, channels: usize) -> Self {
         let drive = c.drive.clamp(0.5, 20.0);
         let offset = (drive * BIAS).tanh();
         let f = c.frequency.clamp(1000.0, 12000.0);
         Self {
             enabled: c.enabled,
-            pre: Biquad::highpass(fs, f, 0.707),
-            post: Biquad::highpass(fs, f, 0.707),
+            pre: vec![Biquad::highpass(fs, f, 0.707); channels],
+            post: vec![Biquad::highpass(fs, f, 0.707); channels],
             drive,
             offset,
             norm: 1.0 / (drive * (1.0 - offset * offset)),
@@ -30,12 +30,14 @@ impl Exciter {
     }
 
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process(&mut self, x: &mut [f32]) {
         if !self.enabled || self.mix <= 0.0 {
-            return x;
+            return;
         }
-        let h = self.pre.process(x);
-        let sat = ((self.drive * (h * 4.0 + BIAS)).tanh() - self.offset) * self.norm * 0.25;
-        x + self.mix * self.post.process(sat)
+        for ((v, pre), post) in x.iter_mut().zip(self.pre.iter_mut()).zip(self.post.iter_mut()) {
+            let h = pre.process(*v);
+            let sat = ((self.drive * (h * 4.0 + BIAS)).tanh() - self.offset) * self.norm * 0.25;
+            *v += self.mix * post.process(sat);
+        }
     }
 }

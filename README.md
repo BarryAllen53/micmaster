@@ -46,7 +46,22 @@ The whole interface is built from standard Windows controls, so it works with sc
 19. Background noise guard
 20. Output gain and limiter
 
-Processing runs at 48 kHz. The chain adds about 40 ms of delay on top of the audio buffer, most of it from the voice detection lookahead that keeps word beginnings from being cut.
+The chain adds about 40 ms of delay on top of the audio buffer, most of it from the voice detection lookahead that keeps word beginnings from being cut.
+
+## Channels and quality
+
+MicMaster opens the microphone at the best format it offers: the highest sample rate up to 192 kHz, every channel and the best bit depth, preferring 32-bit float. Processing runs at the microphone's own rate, so nothing is resampled on the way in. The status box shows the format of both devices.
+
+Stereo, 5.1 and 7.1 microphones are processed with all their channels. The dynamics effects (gate, compressors, leveler, limiter and so on) read every channel together and change them by the same amount, so the stereo image stays where it is. If the output device has fewer or more channels, the sound is folded down or spread out to match: a mono microphone is sent to both sides of a stereo output.
+
+Choose the channels in **General**, **Channels**. A change applies when processing restarts.
+
+- **Automatic:** all channels of the microphone (the default).
+- **Mono:** all channels mixed into one.
+- **Stereo**, **5.1 surround** or **7.1 surround:** the microphone's channels mapped to that layout.
+- **Channel 1 only** to **Channel 8 only:** one channel of the microphone. If it does not have that channel, all channels are mixed.
+
+**General** also has quick on and off switches for noise reduction, the noise gate, the breath and mouth noise reducer, the background noise guard, the pop filter, the leveler and auto tone balance.
 
 ## Requirements
 
@@ -117,7 +132,7 @@ MicMaster restarts by itself on the new version with the same settings. Processi
 
 ## Presets
 
-A preset changes the effects. Your devices, microphone channel, buffer and input and output gain stay as they are.
+A preset changes the effects. Your devices, channels, buffer and input and output gain stay as they are.
 
 | Preset | For |
 | --- | --- |
