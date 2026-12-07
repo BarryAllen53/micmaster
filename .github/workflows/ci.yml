@@ -43,7 +43,7 @@ jobs:
           & $iscc installer/micmaster.iss
           if ($LASTEXITCODE -ne 0) { throw "The installer could not be built" }
       - name: Upload build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: micmaster-windows-x64
           path: |
