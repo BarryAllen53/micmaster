@@ -11,7 +11,7 @@ The whole interface is built from standard Windows controls, so it works with sc
 ## Features
 
 - **Noise handling:** AI noise suppression (RNNoise), spectral noise reduction for hiss, automatic 50 or 60 Hz hum removal, room echo reduction, and a background noise guard that keeps mic rumble from being boosted by the mix.
-- **Voice-aware noise gate:** opens only for your own voice, stays open between words, mutes fully when you stop talking, and ignores quieter voices leaking from your headphones.
+- **Voice-aware noise gate:** opens only for your own voice, stays open between words, mutes right after you stop talking, and turns down distant talkers and voices leaking from your headphones.
 - **Breath and mouth noise reducer:** turns down breaths, sips and mouth clicks between phrases.
 - **Pop filter:** catches P and B plosives.
 - **Automatic tone balance:** measures whether your voice sounds dark or bright and gently corrects bass, warmth, presence and air.
@@ -20,6 +20,7 @@ The whole interface is built from standard Windows controls, so it works with sc
 - **Runs in the background:** closing the window keeps MicMaster running in the notification area, with a menu for start and stop, bypass, noise reduction, presets, starting with Windows and exit.
 - **Presets:** six built-in presets and your own saved presets, available from the window and the notification area menu.
 - **Live changes:** effect settings apply instantly without dropouts and are saved automatically.
+- **Automatic updates:** new releases are downloaded from GitHub in the background, checked and installed inside the program, without opening a browser.
 - **Live status:** input and output levels, voice detection, gate state, detected tone and the reduction of every effect, readable as text.
 
 ## Signal chain
@@ -54,7 +55,14 @@ Processing runs at 48 kHz. The chain adds about 40 ms of delay on top of the aud
 
 ## Installation
 
-Download `micmaster-windows-x64.zip` from the [latest release](https://github.com/BarryAllen53/micmaster/releases/latest), unzip it into its own folder and run `micmaster.exe`. Settings are saved in `micmaster.json` in the folder the program is started from.
+From the [latest release](https://github.com/BarryAllen53/micmaster/releases/latest), download one of these:
+
+- `micmaster-setup.exe`, the installer. It installs MicMaster for your Windows account without administrator rights, in `%LOCALAPPDATA%\Programs\MicMaster`, and adds a Start menu shortcut. MicMaster can be removed from Installed apps in Windows Settings.
+- `micmaster-windows-x64.zip`, the portable version. Unzip it into its own folder and run `micmaster.exe`.
+
+Windows SmartScreen may warn that the program is unrecognized, because it is not code signed. Choose More info, then Run anyway.
+
+Settings are saved in `micmaster.json` in the folder the program is started from. The Start menu shortcut starts it from the installation folder.
 
 ### Building from source
 
@@ -89,11 +97,23 @@ Closing the window does not stop MicMaster. It keeps processing and stays in the
   - Noise reduction
   - Presets
   - Start with Windows
+  - Check for updates, or Update to the downloaded version and restart
   - Exit MicMaster
 - To reach the notification area with the keyboard, press Windows+B, then use the arrow keys. Hidden icons are behind the "Show hidden icons" button.
 - **Start with Windows in the background** starts MicMaster hidden in the notification area when you sign in. If no devices are chosen yet, the window opens instead.
 
 Only one copy of MicMaster runs at a time. Starting it again opens the window of the copy that is already running.
+
+## Updates
+
+MicMaster checks the [GitHub releases](https://github.com/BarryAllen53/micmaster/releases) a few seconds after it starts and every 6 hours. When a new version is out, it downloads it in the background and checks its SHA-256 checksum. Nothing is opened in your browser.
+
+When the download is ready, a notification appears. Then either:
+
+- press **Restart to finish updating** in the window, or choose **Update** in the notification area menu, or
+- do nothing, and the update is installed the next time MicMaster starts.
+
+MicMaster restarts by itself on the new version with the same settings. Processing pauses for a few seconds. **Check for updates** checks right away. The status box shows the version and the update state.
 
 ## Presets
 
@@ -125,6 +145,7 @@ To save your own preset, type a name in **New preset name** and press **Create p
 | Alt+W | New preset name |
 | Alt+C | Create preset from the current settings |
 | Alt+K | Start with Windows in the background |
+| Alt+F | Check for updates, or restart to finish updating |
 | Alt+E | Effect list |
 | Alt+N | Effect enabled |
 | Alt+T | Settings of the selected effect |
@@ -147,8 +168,9 @@ micmaster.exe --config D:\profiles\podcast.json
 ## Troubleshooting
 
 - **Other people hear nothing:** check that the voice chat program uses the cable's recording side and that MicMaster says "Running" in the status box.
-- **Words are cut:** raise **Hold** in the Noise gate, or raise **Ignore voices this much quieter than yours** if you speak very softly.
-- **Voices from your headphones are sent:** lower **Ignore voices this much quieter than yours**.
+- **Words are cut:** raise **Hold after you stop talking** in the Noise gate, or raise **Voice focus** if you speak very softly.
+- **Distant voices or voices from your headphones are sent:** lower **Voice focus** in the Noise gate.
+- **An update fails:** the status box says why. A portable copy needs a folder you can write to, so do not unzip it into Program Files.
 - **Crackles:** raise **Buffer** in General.
 
 ## Contributing

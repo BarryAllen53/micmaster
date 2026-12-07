@@ -63,10 +63,13 @@ impl Compressor {
 }
 
 const SPEECH_VAD: f32 = 0.5;
-const SPEECH_HANGOVER_S: f32 = 0.45;
+const FOCUS_SLOPE: f32 = 3.0;
+const FOCUS_MAX_DB: f32 = 30.0;
+const FOCUS_DELAY_MS: f32 = 50.0;
+const SUSTAIN_SLACK_DB: f32 = 6.0;
 const VOICE_MARGIN_DB: f32 = 20.0;
 const FULL_MUTE_DB: f32 = -90.0;
-const SILENT_GAIN: f32 = 0.003;
+const SILENT_GAIN: f32 = 0.01;
 const OWN_VOICE_VAD: f32 = 0.8;
 const OWN_VOICE_WINDOW_DB: f32 = 12.0;
 
@@ -84,10 +87,16 @@ pub struct Gate {
     env: f32,
     gain: f32,
     use_vad: bool,
-    hangover_samples: u32,
+    focus_db: f32,
+    focus_env: f32,
+    focus_env_release: f32,
+    focus_attack: f32,
+    focus_release: f32,
+    focus_delay: u32,
     ignore_quieter_db: Option<f32>,
     own_voice_db: f32,
-    own_voice_coef: f32,
+    own_voice_rise: f32,
+    own_voice_fall: f32,
     pub silence_samples: u32,
     pub open: bool,
 }
@@ -108,10 +117,16 @@ impl Gate {
             env: 0.0,
             gain: 1.0,
             use_vad: c.use_voice_detection,
-            hangover_samples: (SPEECH_HANGOVER_S * fs) as u32,
+            focus_db: 0.0,
+            focus_env: 0.0,
+            focus_env_release: time_coef(fs, 15.0),
+            focus_attack: time_coef(fs, 25.0),
+            focus_release: time_coef(fs, 0.3),
+            focus_delay: (FOCUS_DELAY_MS * 0.001 * fs) as u32,
             ignore_quieter_db: (c.ignore_quieter_db > 0.0).then_some(c.ignore_quieter_db),
             own_voice_db: c.threshold_db,
-            own_voice_coef: time_coef(fs, 1500.0),
+            own_voice_rise: time_coef(fs, 250.0),
+            own_voice_fall: time_coef(fs, 1500.0),
             silence_samples: u32::MAX,
             open: true,
         }
@@ -124,20 +139,24 @@ impl Gate {
         self.hold_left = old.hold_left.min(self.hold_samples);
         self.silence_samples = old.silence_samples;
         self.own_voice_db = old.own_voice_db;
+        self.focus_db = old.focus_db;
+        self.focus_env = old.focus_env;
     }
 
     fn loud_enough(&self, level: f32) -> bool {
-        self.ignore_quieter_db.is_none_or(|m| level > self.own_voice_db - m)
+        let slack = if self.speaking() { SUSTAIN_SLACK_DB } else { 0.0 };
+        self.ignore_quieter_db.is_none_or(|m| level > self.own_voice_db - m - slack)
     }
 
     fn learn_own_voice(&mut self, level: f32, vad: f32) {
         if vad > OWN_VOICE_VAD && level > self.open_threshold && level > self.own_voice_db - OWN_VOICE_WINDOW_DB {
-            self.own_voice_db += (1.0 - self.own_voice_coef) * (level - self.own_voice_db);
+            let c = if level > self.own_voice_db { self.own_voice_rise } else { self.own_voice_fall };
+            self.own_voice_db += (1.0 - c) * (level - self.own_voice_db);
         }
     }
 
     pub fn speaking(&self) -> bool {
-        self.silence_samples < self.hangover_samples
+        self.silence_samples < self.hold_samples
     }
 
     #[inline]
@@ -146,8 +165,11 @@ impl Gate {
         let c = if a > self.env { self.env_attack } else { self.env_release };
         self.env = c * self.env + (1.0 - c) * a;
         let level = lin_to_db(self.env);
+        let c = if a > self.focus_env { self.env_attack } else { self.focus_env_release };
+        self.focus_env = c * self.focus_env + (1.0 - c) * a;
+        let voice_level = lin_to_db(self.focus_env);
         self.learn_own_voice(level, vad);
-        let voice = vad > SPEECH_VAD && self.loud_enough(level);
+        let voice = vad > SPEECH_VAD && self.loud_enough(voice_level);
         if voice {
             self.silence_samples = 0;
         } else {
@@ -157,12 +179,16 @@ impl Gate {
             self.open = true;
             return x;
         }
-        let wants_open = if self.use_vad { voice && level > self.open_threshold - VOICE_MARGIN_DB } else { level > self.open_threshold };
-        let may_close = if self.use_vad { !self.speaking() } else { level < self.close_threshold };
-        if wants_open {
+        if self.use_vad {
+            if voice && level > self.open_threshold - VOICE_MARGIN_DB {
+                self.open = true;
+            } else if !self.speaking() {
+                self.open = false;
+            }
+        } else if level > self.open_threshold {
             self.open = true;
             self.hold_left = self.hold_samples;
-        } else if may_close {
+        } else if level < self.close_threshold {
             if self.hold_left > 0 {
                 self.hold_left -= 1;
             } else {
@@ -177,7 +203,23 @@ impl Gate {
         if target == 0.0 && self.gain < SILENT_GAIN {
             self.gain = 0.0;
         }
-        x * self.gain
+        x * self.gain * self.focus_gain(voice_level)
+    }
+
+    fn focus_gain(&mut self, level: f32) -> f32 {
+        let Some(margin) = self.ignore_quieter_db.filter(|_| self.use_vad) else {
+            return 1.0;
+        };
+        let under = self.own_voice_db - margin - level;
+        let paused = self.silence_samples > self.focus_delay;
+        let target = if paused && under > 0.0 { (under * FOCUS_SLOPE).min(FOCUS_MAX_DB) } else { 0.0 };
+        let c = if target > self.focus_db { self.focus_attack } else { self.focus_release };
+        self.focus_db = c * self.focus_db + (1.0 - c) * target;
+        if self.focus_db < 0.01 {
+            1.0
+        } else {
+            db_to_lin(-self.focus_db)
+        }
     }
 }
 

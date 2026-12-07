@@ -4,6 +4,21 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-07
+
+### Added
+
+- Built-in updater. MicMaster checks GitHub for a new release a few seconds after it starts and every 6 hours, downloads it in the background, checks its SHA-256 checksum and installs it without opening a browser. Install it with **Restart to finish updating** in the window or **Update** in the notification area menu, or it is installed the next time MicMaster starts.
+- **Check for updates** button (Alt+F) and notification area menu item.
+- Windows installer, `micmaster-setup.exe`, published with every release next to the zip. It installs for the current user without administrator rights and adds a Start menu shortcut. Installed copies update through the installer, unzipped copies update in place.
+- The status box shows the MicMaster version and the update state.
+
+### Changed
+
+- The noise gate mutes shortly after you stop talking, with a short fade instead of a long wait.
+- Soft syllables and the quiet ends of sentences count as your voice, so the gate and the breath reducer no longer cut words apart.
+- Voice focus: in the pauses between your words, sounds much quieter than your own voice, such as people talking across the room and headphone leak, are turned down. It never touches your voice while you talk. Set how much quieter with the voice focus setting in the Noise gate.
+
 ## [1.3.0] - 2026-12-07
 
 ### Added
@@ -35,6 +50,7 @@ First public release.
 - Live status with levels, voice detection, gate state, detected tone and the reduction of every effect.
 - Settings that apply instantly and are saved automatically, with `--config` for separate profiles.
 
-[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/BarryAllen53/micmaster/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/BarryAllen53/micmaster/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/BarryAllen53/micmaster/releases/tag/v1.2.0

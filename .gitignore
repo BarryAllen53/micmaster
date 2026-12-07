@@ -11,3 +11,6 @@ run.bat
 .claude/
 Thumbs.db
 desktop.ini
+/dist/
+/presets/
+/update/

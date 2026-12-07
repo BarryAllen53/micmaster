@@ -118,10 +118,10 @@ impl Default for GateCfg {
             hysteresis_db: 6.0,
             range_db: -90.0,
             attack_ms: 1.0,
-            hold_ms: 100.0,
-            release_ms: 120.0,
+            hold_ms: 180.0,
+            release_ms: 40.0,
             use_voice_detection: true,
-            ignore_quieter_db: 24.0,
+            ignore_quieter_db: 18.0,
         }
     }
 }

@@ -35,6 +35,18 @@ jobs:
           Compress-Archive -Path dist/micmaster/* -DestinationPath dist/micmaster-windows-x64.zip
           $hash = (Get-FileHash dist/micmaster-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  micmaster-windows-x64.zip" | Out-File -Encoding ascii dist/micmaster-windows-x64.zip.sha256
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          $env:MICMASTER_VERSION = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & $iscc installer/micmaster.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer could not be built" }
+          $hash = (Get-FileHash dist/micmaster-setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  micmaster-setup.exe" | Out-File -Encoding ascii dist/micmaster-setup.exe.sha256
       - name: Release notes
         shell: pwsh
         run: |
@@ -57,3 +69,5 @@ jobs:
           files: |
             dist/micmaster-windows-x64.zip
             dist/micmaster-windows-x64.zip.sha256
+            dist/micmaster-setup.exe
+            dist/micmaster-setup.exe.sha256

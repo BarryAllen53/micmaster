@@ -4,6 +4,7 @@ use crate::meters::Meters;
 use crate::params::{sections, Section};
 use crate::presets::{self, Preset};
 use crate::tray::{self, Entry, Tray};
+use crate::updater::{self, Status, Updater};
 use cpal::traits::HostTrait;
 use native_windows_gui as nwg;
 use std::cell::{Cell, RefCell};
@@ -30,6 +31,10 @@ const MENU_NOISE: u32 = 4;
 const MENU_MANAGE: u32 = 5;
 const MENU_STARTUP: u32 = 6;
 const MENU_EXIT: u32 = 7;
+const MENU_UPDATE: u32 = 8;
+const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(5);
+const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_TEXT: &str = "Check &for updates";
 const MENU_PRESET_BASE: u32 = 100;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -54,6 +59,7 @@ struct Controls {
     use_preset_btn: nwg::Button,
     delete_preset_btn: nwg::Button,
     startup_chk: nwg::CheckBox,
+    update_btn: nwg::Button,
     new_preset_label: nwg::Label,
     new_preset_edit: nwg::TextInput,
     create_preset_btn: nwg::Button,
@@ -96,6 +102,20 @@ pub struct App {
     told_about_tray: Cell<bool>,
     last_focus: Cell<usize>,
     tip: RefCell<String>,
+    updater: Option<Updater>,
+    update_seen: RefCell<Status>,
+    manual_check: Cell<bool>,
+    next_check: Cell<Instant>,
+    args: Vec<String>,
+    updated: bool,
+}
+
+pub struct Launch {
+    pub config: PathBuf,
+    pub background: bool,
+    pub args: Vec<String>,
+    pub feed: Option<String>,
+    pub updated: bool,
 }
 
 fn enable_mnemonic(label: &nwg::Label) {
@@ -158,7 +178,8 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
         .build(&mut c.new_preset_edit)?;
     nwg::Button::builder().parent(w).text("&Create preset").position((FIELD_X + FIELD_W - 190, y)).size((190, 28)).build(&mut c.create_preset_btn)?;
     y += ROW + 4;
-    nwg::CheckBox::builder().parent(w).text("Start with Windows in the bac&kground").position((MARGIN, y)).size((WIDTH - MARGIN * 2, 26)).build(&mut c.startup_chk)?;
+    nwg::CheckBox::builder().parent(w).text("Start with Windows in the bac&kground").position((MARGIN, y + 2)).size((380, 26)).build(&mut c.startup_chk)?;
+    nwg::Button::builder().parent(w).text(CHECK_TEXT).position((MARGIN + 390, y)).size((WIDTH - MARGIN * 2 - 390, 30)).build(&mut c.update_btn)?;
     y += ROW + 14;
 
     label(w, &mut c.effect_label, "&Effect:", (MARGIN, y + 4), (LABEL_W, 24))?;
@@ -247,9 +268,9 @@ fn cable_hint(outputs: &[DeviceRef]) -> Option<usize> {
 }
 
 impl App {
-    pub fn run(path: PathBuf, background: bool) -> Result<(), nwg::NwgError> {
+    pub fn run(launch: Launch) -> Result<(), nwg::NwgError> {
         nwg::init()?;
-        let path = std::path::absolute(&path).unwrap_or(path);
+        let Launch { config: path, background, args, feed, updated } = launch;
         let c = build_controls()?;
         let saved_devices = matches!(Config::load(&path), Ok(Some(ref cfg)) if cfg.input_device.is_some() && cfg.output_device.is_some());
         let cfg = match Config::load(&path) {
@@ -281,6 +302,12 @@ impl App {
             told_about_tray: Cell::new(false),
             last_focus: Cell::new(0),
             tip: RefCell::new(String::new()),
+            updater: Updater::new(feed),
+            update_seen: RefCell::new(Status::Idle),
+            manual_check: Cell::new(false),
+            next_check: Cell::new(Instant::now() + FIRST_UPDATE_CHECK),
+            args,
+            updated,
         });
         app.refresh_devices();
         app.refresh_presets();
@@ -299,6 +326,11 @@ impl App {
         let raw = app.bind_tray_messages()?;
         if !(background && saved_devices && tray_ready) {
             app.show_window();
+        }
+        if updated {
+            if let Some(t) = app.tray.borrow().as_ref() {
+                t.notify("MicMaster was updated", &format!("Version {} is now running.", updater::CURRENT));
+            }
         }
         nwg::dispatch_thread_events();
         nwg::unbind_raw_event_handler(&raw)?;
@@ -439,6 +471,10 @@ impl App {
             Entry::Submenu { text: "&Presets".to_string(), entries: preset_entries },
             Entry::Separator,
             Entry::check(MENU_STARTUP, "Start with &Windows", tray::autostart_enabled()),
+            match self.ready_version() {
+                Some(v) => Entry::item(MENU_UPDATE, &format!("&Update to version {v} and restart")),
+                None => Entry::item(MENU_UPDATE, "Check for &updates"),
+            },
             Entry::Separator,
             Entry::item(MENU_EXIT, "E&xit MicMaster"),
         ];
@@ -450,6 +486,7 @@ impl App {
                 self.c.preset_combo.set_focus();
             }
             Some(MENU_EXIT) => self.exit(),
+            Some(MENU_UPDATE) => self.update_pressed(),
             other => {
                 match other {
                     Some(MENU_RUN) => self.toggle_running(),
@@ -633,6 +670,7 @@ impl App {
             E::OnButtonClick if handle == c.delete_preset_btn.handle => self.delete_preset(),
             E::OnButtonClick if handle == c.create_preset_btn.handle => self.create_preset(),
             E::OnButtonClick if handle == c.startup_chk.handle => self.toggle_autostart(),
+            E::OnButtonClick if handle == c.update_btn.handle => self.update_pressed(),
             E::OnButtonClick if handle == c.enabled_chk.handle => self.toggle_effect(),
             E::OnButtonClick if handle == c.apply_btn.handle => self.apply_value(),
             E::OnButtonClick if handle == c.value_chk.handle => self.apply_switch(),
@@ -775,6 +813,126 @@ impl App {
         self.update_status(true);
     }
 
+    fn ready_version(&self) -> Option<String> {
+        match &*self.update_seen.borrow() {
+            Status::Ready(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    fn update_text(&self) -> String {
+        let state = match &*self.update_seen.borrow() {
+            _ if self.updater.is_none() => "not available, the program folder could not be found".to_string(),
+            Status::Idle => "the first check runs a few seconds after start".to_string(),
+            Status::Checking => "checking for a new version".to_string(),
+            Status::UpToDate => "you have the latest version".to_string(),
+            Status::Downloading(v) => format!("downloading version {v}"),
+            Status::Ready(v) => format!("version {v} is downloaded, press Restart to finish updating"),
+            Status::Failed(e) => format!("the last check failed: {}", e.trim_end_matches('.')),
+        };
+        let just = if self.updated { ", just updated" } else { "" };
+        format!("MicMaster version {}{just}. Updates: {state}.", updater::CURRENT)
+    }
+
+    fn tell(&self, title: &str, text: &str, error: bool) {
+        if self.c.window.visible() {
+            if error {
+                nwg::modal_error_message(&self.c.window, title, text);
+            } else {
+                nwg::modal_info_message(&self.c.window, title, text);
+            }
+        } else if let Some(t) = self.tray.borrow().as_ref() {
+            t.notify(title, text);
+        }
+    }
+
+    fn poll_updates(&self) {
+        let Some(u) = &self.updater else {
+            return;
+        };
+        if Instant::now() >= self.next_check.get() {
+            self.next_check.set(Instant::now() + UPDATE_INTERVAL);
+            u.check();
+        }
+        let status = u.status();
+        if *self.update_seen.borrow() == status {
+            return;
+        }
+        *self.update_seen.borrow_mut() = status.clone();
+        let button = match &status {
+            Status::Ready(v) => format!("Restart to &finish updating to {v}"),
+            _ => CHECK_TEXT.to_string(),
+        };
+        self.c.update_btn.set_text(&button);
+        self.update_status(true);
+        let manual = self.manual_check.get();
+        match status {
+            Status::Ready(v) => {
+                self.manual_check.set(false);
+                if manual && self.c.window.visible() {
+                    let params = nwg::MessageParams {
+                        title: "MicMaster",
+                        content: &format!("Version {v} has been downloaded and checked. Restart MicMaster now to finish updating? Processing pauses for a few seconds."),
+                        buttons: nwg::MessageButtons::YesNo,
+                        icons: nwg::MessageIcons::Question,
+                    };
+                    if nwg::modal_message(&self.c.window, &params) == nwg::MessageChoice::Yes {
+                        self.install_update();
+                    }
+                } else if let Some(t) = self.tray.borrow().as_ref() {
+                    t.notify(
+                        &format!("MicMaster {v} is ready"),
+                        "Choose Update in the icon's menu, or press Restart to finish updating in the window. Otherwise it is installed the next time MicMaster starts.",
+                    );
+                }
+            }
+            Status::UpToDate if manual => {
+                self.manual_check.set(false);
+                self.tell("MicMaster", &format!("You have the latest version, {}.", updater::CURRENT), false);
+            }
+            Status::Failed(e) if manual => {
+                self.manual_check.set(false);
+                self.tell("MicMaster", &format!("Could not check for updates. {e}"), true);
+            }
+            _ => {}
+        }
+    }
+
+    fn update_pressed(&self) {
+        let Some(u) = &self.updater else {
+            self.tell("MicMaster", "Updates are not available because the program folder could not be found.", true);
+            return;
+        };
+        if self.ready_version().is_some() {
+            self.install_update();
+            return;
+        }
+        self.manual_check.set(true);
+        self.next_check.set(Instant::now() + UPDATE_INTERVAL);
+        u.check();
+        self.poll_updates();
+    }
+
+    fn install_update(&self) {
+        let Some(staged) = self.updater.as_ref().and_then(|u| u.staged()) else {
+            self.tell("MicMaster", "The downloaded update is missing. MicMaster will download it again.", true);
+            self.update_pressed_again();
+            return;
+        };
+        self.save();
+        let args = updater::restart_args(&self.args, &self.s.borrow().path, !self.c.window.visible());
+        match updater::install(&staged, &args) {
+            Ok(()) => self.exit(),
+            Err(e) => self.tell("MicMaster", &format!("Could not install version {}. {e}", staged.version), true),
+        }
+    }
+
+    fn update_pressed_again(&self) {
+        *self.update_seen.borrow_mut() = Status::Idle;
+        self.c.update_btn.set_text(CHECK_TEXT);
+        self.update_pressed();
+    }
+
     fn tick(&self) {
         let retry = {
             let mut s = self.s.borrow_mut();
@@ -788,6 +946,7 @@ impl App {
         if retry {
             self.start(false);
         }
+        self.poll_updates();
         self.update_tip();
         self.update_status(false);
     }
@@ -806,7 +965,7 @@ impl App {
         };
         let bypass = if s.bypass.load(Ordering::Relaxed) { " Bypass is on: the raw microphone is being sent." } else { "" };
         let preset = if s.cfg.preset.is_empty() { "custom settings".to_string() } else { s.cfg.preset.clone() };
-        let mut text = format!("{state}{bypass}\r\nPreset: {preset}.");
+        let mut text = format!("{state}{bypass}\r\nPreset: {preset}.\r\n{}", self.update_text());
         if s.engine.is_some() {
             text.push_str(&format!(
                 "\r\nInput level {:.0} dB, output level {:.0} dB.\r\nVoice detected: {} ({:.0} percent). Gate {}. Breath and mouth noise reducer {}. Background noise reduced by {:.1} dB. {}\r\n{}\r\nReductions: pop filter {:.1} dB, dynamic EQ {:.1} dB, peak compressor {:.1} dB, opto compressor {:.1} dB, multiband {:.1} dB, mastering multiband {:.1} dB, background noise guard {:.1} dB, limiter {:.1} dB. Leveler gain {:+.1} dB.\r\nBuffer {:.0} ms. Audio glitches since start: {}.",

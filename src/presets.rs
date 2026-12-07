@@ -55,7 +55,7 @@ fn headset(c: &mut Config) {
     c.high_pass.freq = 110.0;
     c.pop_filter.sensitivity_db = 5.0;
     c.pop_filter.max_reduction_db = 24.0;
-    c.gate.ignore_quieter_db = 20.0;
+    c.gate.ignore_quieter_db = 15.0;
     c.noise_guard.max_reduction_db = 20.0;
     c.exciter.mix = 0.08;
 }
@@ -65,7 +65,7 @@ fn noisy_room(c: &mut Config) {
     c.noise_reduction.noise_reduction_db = 25.0;
     c.noise_reduction.reverb_reduction = 0.8;
     c.gate.threshold_db = -45.0;
-    c.gate.ignore_quieter_db = 18.0;
+    c.gate.ignore_quieter_db = 14.0;
     c.breath.reduction_db = 40.0;
     c.noise_guard.margin_db = 14.0;
     c.noise_guard.max_reduction_db = 25.0;

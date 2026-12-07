@@ -32,9 +32,21 @@ jobs:
         run: cargo clippy --release --all-targets -- -D warnings
       - name: Build
         run: cargo build --release --locked
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          $env:MICMASTER_VERSION = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & $iscc installer/micmaster.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer could not be built" }
       - name: Upload build
         uses: actions/upload-artifact@v4
         with:
           name: micmaster-windows-x64
-          path: target/release/micmaster.exe
+          path: |
+            target/release/micmaster.exe
+            dist/micmaster-setup.exe
           retention-days: 14
