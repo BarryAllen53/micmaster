@@ -9,6 +9,10 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 - Updated the audio buffer library, ringbuf, to 0.6 for RUSTSEC-2026-0293.
 - GitHub Actions are pinned to exact commits and the release workflow has write access only in its publishing job.
 
+### Removed
+
+- The Claude Security workflows. They need a Claude API key, which the project does not use.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added
