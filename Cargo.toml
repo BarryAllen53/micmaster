@@ -1,0 +1,30 @@
+[package]
+name = "micmaster"
+version = "1.2.0"
+edition = "2021"
+description = "Real-time studio voice processor for Windows microphones, with an NVDA-accessible interface"
+license = "MIT"
+repository = "https://github.com/BarryAllen53/micmaster"
+readme = "README.md"
+keywords = ["audio", "microphone", "dsp", "accessibility", "windows"]
+categories = ["multimedia::audio", "accessibility"]
+publish = false
+
+[dependencies]
+anyhow = "1"
+cpal = "0.18"
+native-windows-gui = { version = "1.0.13", default-features = false, features = ["animation-timer", "combobox", "listbox", "textbox"] }
+nnnoiseless = { version = "0.5", default-features = false }
+ringbuf = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+winapi = { version = "0.3", features = ["winuser"] }
+
+[build-dependencies]
+embed-manifest = "1.5"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

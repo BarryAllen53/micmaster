@@ -1,0 +1,13 @@
+/target
+/src/tests/
+micmaster.json
+run.bat
+*.bat
+*.log
+*.wav
+.vs/
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or help with setup
+    url: https://github.com/BarryAllen53/micmaster/discussions
+    about: Ask how to route audio, choose settings or anything else.
+  - name: Security problem
+    url: https://github.com/BarryAllen53/micmaster/security/advisories/new
+    about: Report security problems privately, not in a public issue.

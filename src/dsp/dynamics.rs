@@ -1,0 +1,313 @@
+use super::resampler::hermite;
+use super::{db_to_lin, lin_to_db, pow_to_db, time_coef};
+use crate::config::{CompressorCfg, GateCfg, LevelerCfg, LimiterCfg};
+use std::collections::VecDeque;
+
+pub struct Compressor {
+    enabled: bool,
+    threshold: f32,
+    ratio: f32,
+    knee: f32,
+    attack: f32,
+    release: f32,
+    makeup: f32,
+    smoothed: f32,
+    pub gain_reduction_db: f32,
+}
+
+impl Compressor {
+    pub fn new(fs: f32, c: &CompressorCfg) -> Self {
+        Self {
+            enabled: c.enabled,
+            threshold: c.threshold_db,
+            ratio: c.ratio.max(1.0),
+            knee: c.knee_db.max(0.0),
+            attack: time_coef(fs, c.attack_ms),
+            release: time_coef(fs, c.release_ms),
+            makeup: db_to_lin(c.makeup_db),
+            smoothed: 0.0,
+            gain_reduction_db: 0.0,
+        }
+    }
+
+    #[inline]
+    fn static_curve(&self, x_db: f32) -> f32 {
+        let over = x_db - self.threshold;
+        let slope = 1.0 / self.ratio - 1.0;
+        if 2.0 * over < -self.knee {
+            0.0
+        } else if self.knee > 0.0 && 2.0 * over.abs() <= self.knee {
+            slope * (over + self.knee / 2.0).powi(2) / (2.0 * self.knee)
+        } else {
+            slope * over
+        }
+    }
+
+    #[inline]
+    pub fn reduction_for(&mut self, detector: f32) -> f32 {
+        let target = -self.static_curve(lin_to_db(detector.abs()));
+        let coef = if target > self.smoothed { self.attack } else { self.release };
+        self.smoothed = coef * self.smoothed + (1.0 - coef) * target;
+        self.gain_reduction_db = self.smoothed;
+        db_to_lin(-self.smoothed)
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        if !self.enabled {
+            return x;
+        }
+        let g = self.reduction_for(x);
+        x * g * self.makeup
+    }
+}
+
+const SPEECH_VAD: f32 = 0.5;
+const SPEECH_HANGOVER_S: f32 = 0.45;
+const VOICE_MARGIN_DB: f32 = 20.0;
+const FULL_MUTE_DB: f32 = -90.0;
+const SILENT_GAIN: f32 = 0.003;
+const OWN_VOICE_VAD: f32 = 0.8;
+const OWN_VOICE_WINDOW_DB: f32 = 12.0;
+
+pub struct Gate {
+    enabled: bool,
+    open_threshold: f32,
+    close_threshold: f32,
+    floor: f32,
+    attack: f32,
+    release: f32,
+    hold_samples: u32,
+    hold_left: u32,
+    env_attack: f32,
+    env_release: f32,
+    env: f32,
+    gain: f32,
+    use_vad: bool,
+    hangover_samples: u32,
+    ignore_quieter_db: Option<f32>,
+    own_voice_db: f32,
+    own_voice_coef: f32,
+    pub silence_samples: u32,
+    pub open: bool,
+}
+
+impl Gate {
+    pub fn new(fs: f32, c: &GateCfg) -> Self {
+        Self {
+            enabled: c.enabled,
+            open_threshold: c.threshold_db,
+            close_threshold: c.threshold_db - c.hysteresis_db.max(0.0),
+            floor: if c.range_db <= FULL_MUTE_DB { 0.0 } else { db_to_lin(c.range_db.min(0.0)) },
+            attack: time_coef(fs, c.attack_ms),
+            release: time_coef(fs, c.release_ms),
+            hold_samples: (c.hold_ms.max(0.0) * 0.001 * fs) as u32,
+            hold_left: 0,
+            env_attack: time_coef(fs, 0.3),
+            env_release: time_coef(fs, 40.0),
+            env: 0.0,
+            gain: 1.0,
+            use_vad: c.use_voice_detection,
+            hangover_samples: (SPEECH_HANGOVER_S * fs) as u32,
+            ignore_quieter_db: (c.ignore_quieter_db > 0.0).then_some(c.ignore_quieter_db),
+            own_voice_db: c.threshold_db,
+            own_voice_coef: time_coef(fs, 1500.0),
+            silence_samples: u32::MAX,
+            open: true,
+        }
+    }
+
+    pub fn adopt(&mut self, old: &Gate) {
+        self.env = old.env;
+        self.gain = old.gain;
+        self.open = old.open;
+        self.hold_left = old.hold_left.min(self.hold_samples);
+        self.silence_samples = old.silence_samples;
+        self.own_voice_db = old.own_voice_db;
+    }
+
+    fn loud_enough(&self, level: f32) -> bool {
+        self.ignore_quieter_db.is_none_or(|m| level > self.own_voice_db - m)
+    }
+
+    fn learn_own_voice(&mut self, level: f32, vad: f32) {
+        if vad > OWN_VOICE_VAD && level > self.open_threshold && level > self.own_voice_db - OWN_VOICE_WINDOW_DB {
+            self.own_voice_db += (1.0 - self.own_voice_coef) * (level - self.own_voice_db);
+        }
+    }
+
+    pub fn speaking(&self) -> bool {
+        self.silence_samples < self.hangover_samples
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32, vad: f32) -> f32 {
+        let a = x.abs();
+        let c = if a > self.env { self.env_attack } else { self.env_release };
+        self.env = c * self.env + (1.0 - c) * a;
+        let level = lin_to_db(self.env);
+        self.learn_own_voice(level, vad);
+        let voice = vad > SPEECH_VAD && self.loud_enough(level);
+        if voice {
+            self.silence_samples = 0;
+        } else {
+            self.silence_samples = self.silence_samples.saturating_add(1);
+        }
+        if !self.enabled {
+            self.open = true;
+            return x;
+        }
+        let wants_open = if self.use_vad { voice && level > self.open_threshold - VOICE_MARGIN_DB } else { level > self.open_threshold };
+        let may_close = if self.use_vad { !self.speaking() } else { level < self.close_threshold };
+        if wants_open {
+            self.open = true;
+            self.hold_left = self.hold_samples;
+        } else if may_close {
+            if self.hold_left > 0 {
+                self.hold_left -= 1;
+            } else {
+                self.open = false;
+            }
+        } else if self.open {
+            self.hold_left = self.hold_samples;
+        }
+        let target = if self.open { 1.0 } else { self.floor };
+        let coef = if target > self.gain { self.attack } else { self.release };
+        self.gain = coef * self.gain + (1.0 - coef) * target;
+        if target == 0.0 && self.gain < SILENT_GAIN {
+            self.gain = 0.0;
+        }
+        x * self.gain
+    }
+}
+
+const LEVELER_IGNORE_DB: f32 = 30.0;
+
+pub struct Leveler {
+    enabled: bool,
+    target: f32,
+    max_boost: f32,
+    max_cut: f32,
+    rms_coef: f32,
+    gain_coef: f32,
+    cut_coef: f32,
+    power: f32,
+    gain_db: f32,
+}
+
+impl Leveler {
+    pub fn new(fs: f32, c: &LevelerCfg) -> Self {
+        Self {
+            enabled: c.enabled,
+            target: c.target_db,
+            max_boost: c.max_boost_db.max(0.0),
+            max_cut: c.max_cut_db.max(0.0),
+            rms_coef: time_coef(fs, 300.0),
+            gain_coef: time_coef(fs, c.speed_ms.max(50.0)),
+            cut_coef: time_coef(fs, c.speed_ms.max(50.0) / 4.0),
+            power: db_to_lin(c.target_db).powi(2),
+            gain_db: 0.0,
+        }
+    }
+
+    pub fn adopt(&mut self, old: &Leveler) {
+        self.power = old.power;
+        self.gain_db = old.gain_db.clamp(-self.max_cut, self.max_boost);
+    }
+
+    pub fn gain_db(&self) -> f32 {
+        if self.enabled {
+            self.gain_db
+        } else {
+            0.0
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32, speaking: bool) -> f32 {
+        if !self.enabled {
+            return x;
+        }
+        if speaking {
+            self.power = self.rms_coef * self.power + (1.0 - self.rms_coef) * x * x;
+            let level = pow_to_db(self.power);
+            if level < self.target - LEVELER_IGNORE_DB {
+                return x * db_to_lin(self.gain_db);
+            }
+            let want = (self.target - level).clamp(-self.max_cut, self.max_boost);
+            let coef = if want < self.gain_db { self.cut_coef } else { self.gain_coef };
+            self.gain_db = coef * self.gain_db + (1.0 - coef) * want;
+        }
+        x * db_to_lin(self.gain_db)
+    }
+}
+
+pub struct Limiter {
+    enabled: bool,
+    ceiling: f32,
+    release: f32,
+    len: usize,
+    true_peak: bool,
+    history: [f32; 4],
+    delay: Vec<f32>,
+    delay_pos: usize,
+    window: Vec<f32>,
+    pos: usize,
+    minq: VecDeque<(u64, f32)>,
+    idx: u64,
+    held: f32,
+    sum: f64,
+    pub gain_reduction_db: f32,
+}
+
+impl Limiter {
+    pub fn new(fs: f32, c: &LimiterCfg) -> Self {
+        let len = ((c.lookahead_ms.max(0.1) * 0.001 * fs) as usize).max(1);
+        Self {
+            enabled: c.enabled,
+            ceiling: db_to_lin(c.ceiling_db.min(0.0)),
+            release: time_coef(fs, c.release_ms),
+            len,
+            true_peak: c.true_peak,
+            history: [0.0; 4],
+            delay: vec![0.0; len + 1],
+            delay_pos: 0,
+            window: vec![1.0; len],
+            pos: 0,
+            minq: VecDeque::with_capacity(len + 2),
+            idx: 0,
+            held: 1.0,
+            sum: len as f64,
+            gain_reduction_db: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        if !self.enabled {
+            return x;
+        }
+        self.history = [self.history[1], self.history[2], self.history[3], x];
+        let a = if self.true_peak { [0.25f32, 0.5, 0.75].iter().fold(x.abs(), |m, &t| m.max(hermite(&self.history, t).abs())) } else { x.abs() };
+        let req = if a > self.ceiling { self.ceiling / a } else { 1.0 };
+        while matches!(self.minq.back(), Some(&(_, v)) if v >= req) {
+            self.minq.pop_back();
+        }
+        self.minq.push_back((self.idx, req));
+        while matches!(self.minq.front(), Some(&(i, _)) if i + (self.len as u64) + 1 < self.idx) {
+            self.minq.pop_front();
+        }
+        self.idx += 1;
+        let m = self.minq.front().map_or(1.0, |&(_, v)| v);
+        self.held = if m < self.held { m } else { m + (self.held - m) * self.release };
+        self.sum += self.held as f64 - self.window[self.pos] as f64;
+        self.window[self.pos] = self.held;
+        let g = ((self.sum / self.len as f64) as f32).min(1.0);
+        self.pos = (self.pos + 1) % self.len;
+        let delayed = self.delay[self.delay_pos];
+        self.delay[self.delay_pos] = x;
+        self.delay_pos = (self.delay_pos + 1) % self.delay.len();
+        self.gain_reduction_db = 0.0 - lin_to_db(g);
+        (delayed * g).clamp(-self.ceiling, self.ceiling)
+    }
+}

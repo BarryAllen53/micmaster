@@ -1,0 +1,524 @@
+use crate::config::{CompressorCfg, Config, DynBand, EqBand, EqKind};
+
+type Getter = Box<dyn Fn(&Config) -> f32>;
+type Setter = Box<dyn Fn(&mut Config, f32)>;
+type FlagGetter = Box<dyn Fn(&Config) -> bool>;
+type FlagSetter = Box<dyn Fn(&mut Config, bool)>;
+
+pub enum Kind {
+    Number { min: f32, max: f32, unit: &'static str, decimals: usize },
+    Choice(&'static [&'static str]),
+}
+
+pub struct Param {
+    pub name: String,
+    pub kind: Kind,
+    pub needs_restart: bool,
+    get: Getter,
+    set: Setter,
+}
+
+pub struct Toggle {
+    get: FlagGetter,
+    set: FlagSetter,
+}
+
+pub struct Section {
+    pub name: String,
+    pub toggle: Option<Toggle>,
+    pub params: Vec<Param>,
+    reset: Box<dyn Fn(&mut Config)>,
+}
+
+const ON_OFF: &[&str] = &["Off", "On"];
+const EQ_TYPES: &[&str] = &["Peak", "Low shelf", "High shelf", "Low pass", "High pass"];
+const CHANNELS: &[&str] = &["Mix all channels", "Channel 1", "Channel 2", "Channel 3", "Channel 4", "Channel 5", "Channel 6", "Channel 7", "Channel 8"];
+
+fn fmt_num(v: f32, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    if s.starts_with('-') && s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+        s.trim_start_matches('-').to_string()
+    } else {
+        s
+    }
+}
+
+impl Param {
+    fn number(name: &str, min: f32, max: f32, unit: &'static str, decimals: usize, get: Getter, set: Setter) -> Self {
+        Self { name: name.to_string(), kind: Kind::Number { min, max, unit, decimals }, needs_restart: false, get, set }
+    }
+
+    fn choice(name: &str, options: &'static [&'static str], get: Getter, set: Setter) -> Self {
+        Self { name: name.to_string(), kind: Kind::Choice(options), needs_restart: false, get, set }
+    }
+
+    fn restart(mut self) -> Self {
+        self.needs_restart = true;
+        self
+    }
+
+    pub fn value_text(&self, cfg: &Config) -> String {
+        let v = (self.get)(cfg);
+        match &self.kind {
+            Kind::Number { decimals, .. } => fmt_num(v, *decimals),
+            Kind::Choice(options) => options.get(v.round().max(0.0) as usize).copied().unwrap_or("?").to_string(),
+        }
+    }
+
+    pub fn list_text(&self, cfg: &Config) -> String {
+        match &self.kind {
+            Kind::Number { min, max, unit, decimals } => {
+                format!("{}: {} {} (range {} to {})", self.name, self.value_text(cfg), unit, fmt_num(*min, *decimals), fmt_num(*max, *decimals))
+            }
+            Kind::Choice(_) if self.is_switch() => format!("{}: {}", self.name, self.value_text(cfg)),
+            Kind::Choice(options) => format!("{}: {} (choices: {})", self.name, self.value_text(cfg), options.join(", ")),
+        }
+    }
+
+    pub fn is_switch(&self) -> bool {
+        matches!(self.kind, Kind::Choice(options) if options == ON_OFF)
+    }
+
+    pub fn choices(&self) -> Option<&'static [&'static str]> {
+        match self.kind {
+            Kind::Choice(options) => Some(options),
+            Kind::Number { .. } => None,
+        }
+    }
+
+    pub fn choice_index(&self, cfg: &Config) -> usize {
+        (self.get)(cfg).round().max(0.0) as usize
+    }
+
+    pub fn set_choice(&self, cfg: &mut Config, index: usize) {
+        if let Some(options) = self.choices() {
+            if index < options.len() {
+                (self.set)(cfg, index as f32);
+            }
+        }
+    }
+
+    pub fn apply(&self, cfg: &mut Config, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        match &self.kind {
+            Kind::Number { min, max, unit, decimals } => {
+                let cleaned: String =
+                    text.replace(['\u{2212}', '\u{2013}'], "-").replace(',', ".").chars().filter(|c| c.is_ascii_digit() || *c == '-' || *c == '+' || *c == '.').collect();
+                let v: f32 = cleaned
+                    .parse()
+                    .map_err(|_| format!("\"{text}\" is not a number. Type a number between {} and {} {unit}.", fmt_num(*min, *decimals), fmt_num(*max, *decimals)))?;
+                if !(v >= *min && v <= *max) {
+                    return Err(format!("{} must be between {} and {} {unit}.", self.name, fmt_num(*min, *decimals), fmt_num(*max, *decimals)));
+                }
+                (self.set)(cfg, v);
+            }
+            Kind::Choice(options) => {
+                let lower = text.to_lowercase();
+                let idx = text
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n >= 1 && *n <= options.len())
+                    .map(|n| n - 1)
+                    .or_else(|| options.iter().position(|o| o.to_lowercase() == lower))
+                    .or_else(|| (!lower.is_empty()).then(|| options.iter().position(|o| o.to_lowercase().starts_with(&lower))).flatten())
+                    .ok_or_else(|| format!("\"{text}\" is not a valid choice. Choices are: {}.", options.join(", ")))?;
+                (self.set)(cfg, idx as f32);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Section {
+    fn new(name: &str, params: Vec<Param>, reset: Box<dyn Fn(&mut Config)>) -> Self {
+        Self { name: name.to_string(), toggle: None, params, reset }
+    }
+
+    fn toggle(mut self, get: FlagGetter, set: FlagSetter) -> Self {
+        self.toggle = Some(Toggle { get, set });
+        self
+    }
+
+    pub fn is_enabled(&self, cfg: &Config) -> Option<bool> {
+        self.toggle.as_ref().map(|t| (t.get)(cfg))
+    }
+
+    pub fn set_enabled(&self, cfg: &mut Config, on: bool) {
+        if let Some(t) = &self.toggle {
+            (t.set)(cfg, on);
+        }
+    }
+
+    pub fn reset(&self, cfg: &mut Config) {
+        (self.reset)(cfg);
+    }
+
+    pub fn title(&self, cfg: &Config) -> String {
+        match self.is_enabled(cfg) {
+            Some(true) => format!("{} (on)", self.name),
+            Some(false) => format!("{} (off)", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+macro_rules! num {
+    ($name:expr, $min:expr, $max:expr, $unit:expr, $dec:expr, |$c:ident| $($field:tt)+) => {
+        Param::number($name, $min, $max, $unit, $dec, Box::new(|$c: &Config| $($field)+), Box::new(|$c: &mut Config, v: f32| $($field)+ = v))
+    };
+}
+
+macro_rules! flag {
+    ($name:expr, |$c:ident| $($field:tt)+) => {
+        Param::choice($name, ON_OFF, Box::new(|$c: &Config| if $($field)+ { 1.0 } else { 0.0 }), Box::new(|$c: &mut Config, v: f32| $($field)+ = v >= 0.5))
+    };
+}
+
+macro_rules! toggle {
+    ($section:expr, |$c:ident| $($field:tt)+) => {
+        $section.toggle(Box::new(|$c: &Config| $($field)+), Box::new(|$c: &mut Config, on: bool| $($field)+ = on))
+    };
+}
+
+fn compressor_params(prefix: &str, pick: fn(&Config) -> &CompressorCfg, pick_mut: fn(&mut Config) -> &mut CompressorCfg) -> Vec<Param> {
+    let p = |label: &str| if prefix.is_empty() { label.to_string() } else { format!("{prefix} {}", label.to_lowercase()) };
+    vec![
+        Param::number(&p("Threshold"), -60.0, 0.0, "dB", 1, Box::new(move |c| pick(c).threshold_db), Box::new(move |c, v| pick_mut(c).threshold_db = v)),
+        Param::number(&p("Ratio"), 1.0, 20.0, "to 1", 1, Box::new(move |c| pick(c).ratio), Box::new(move |c, v| pick_mut(c).ratio = v)),
+        Param::number(&p("Knee"), 0.0, 24.0, "dB", 1, Box::new(move |c| pick(c).knee_db), Box::new(move |c, v| pick_mut(c).knee_db = v)),
+        Param::number(&p("Attack"), 0.1, 200.0, "ms", 1, Box::new(move |c| pick(c).attack_ms), Box::new(move |c, v| pick_mut(c).attack_ms = v)),
+        Param::number(&p("Release"), 5.0, 2000.0, "ms", 0, Box::new(move |c| pick(c).release_ms), Box::new(move |c, v| pick_mut(c).release_ms = v)),
+        Param::number(&p("Makeup gain"), 0.0, 24.0, "dB", 1, Box::new(move |c| pick(c).makeup_db), Box::new(move |c, v| pick_mut(c).makeup_db = v)),
+    ]
+}
+
+fn kind_index(k: EqKind) -> f32 {
+    match k {
+        EqKind::Peak => 0.0,
+        EqKind::LowShelf => 1.0,
+        EqKind::HighShelf => 2.0,
+        EqKind::LowPass => 3.0,
+        EqKind::HighPass => 4.0,
+    }
+}
+
+fn kind_from(v: f32) -> EqKind {
+    match v.round() as i32 {
+        1 => EqKind::LowShelf,
+        2 => EqKind::HighShelf,
+        3 => EqKind::LowPass,
+        4 => EqKind::HighPass,
+        _ => EqKind::Peak,
+    }
+}
+
+fn dynamic_eq_params(cfg: &Config) -> Vec<Param> {
+    let mut out = Vec::new();
+    for i in 0..cfg.dynamic_eq.bands.len() {
+        let band = move |c: &Config| c.dynamic_eq.bands.get(i).cloned().unwrap_or_default();
+        let edit = move |c: &mut Config, f: &dyn Fn(&mut DynBand)| {
+            if let Some(b) = c.dynamic_eq.bands.get_mut(i) {
+                f(b);
+            }
+        };
+        let n = i + 1;
+        out.push(Param::choice(
+            &format!("Band {n} active"),
+            ON_OFF,
+            Box::new(move |c| if band(c).enabled { 1.0 } else { 0.0 }),
+            Box::new(move |c, v| edit(c, &|b| b.enabled = v >= 0.5)),
+        ));
+        out.push(Param::number(
+            &format!("Band {n} frequency"),
+            40.0,
+            16000.0,
+            "Hz",
+            0,
+            Box::new(move |c| band(c).frequency),
+            Box::new(move |c, v| edit(c, &|b| b.frequency = v)),
+        ));
+        out.push(Param::number(
+            &format!("Band {n} Q (width, higher is narrower)"),
+            0.3,
+            8.0,
+            "",
+            2,
+            Box::new(move |c| band(c).q),
+            Box::new(move |c, v| edit(c, &|b| b.q = v)),
+        ));
+        out.push(Param::number(
+            &format!("Band {n} threshold (relative to whole voice)"),
+            -40.0,
+            10.0,
+            "dB",
+            1,
+            Box::new(move |c| band(c).threshold_db),
+            Box::new(move |c, v| edit(c, &|b| b.threshold_db = v)),
+        ));
+        out.push(Param::number(&format!("Band {n} ratio"), 1.0, 20.0, "to 1", 1, Box::new(move |c| band(c).ratio), Box::new(move |c, v| edit(c, &|b| b.ratio = v))));
+        out.push(Param::number(
+            &format!("Band {n} maximum reduction"),
+            0.0,
+            24.0,
+            "dB",
+            1,
+            Box::new(move |c| band(c).max_reduction_db),
+            Box::new(move |c, v| edit(c, &|b| b.max_reduction_db = v)),
+        ));
+    }
+    out
+}
+
+fn eq_sections(title: &str, list: fn(&Config) -> &Vec<EqBand>, list_mut: fn(&mut Config) -> &mut Vec<EqBand>, cfg: &Config) -> Vec<Section> {
+    (0..list(cfg).len())
+        .map(|i| {
+            let band = move |c: &Config| list(c).get(i).cloned().unwrap_or_default();
+            let edit = move |c: &mut Config, f: &dyn Fn(&mut EqBand)| {
+                if let Some(b) = list_mut(c).get_mut(i) {
+                    f(b);
+                }
+            };
+            let params = vec![
+                Param::choice("Type", EQ_TYPES, Box::new(move |c| kind_index(band(c).kind)), Box::new(move |c, v| edit(c, &|b| b.kind = kind_from(v)))),
+                Param::number("Frequency", 20.0, 20000.0, "Hz", 0, Box::new(move |c| band(c).freq), Box::new(move |c, v| edit(c, &|b| b.freq = v))),
+                Param::number("Gain", -24.0, 24.0, "dB", 1, Box::new(move |c| band(c).gain_db), Box::new(move |c, v| edit(c, &|b| b.gain_db = v))),
+                Param::number("Q (width, higher is narrower)", 0.1, 10.0, "", 2, Box::new(move |c| band(c).q), Box::new(move |c, v| edit(c, &|b| b.q = v))),
+            ];
+            let defaults = move |c: &mut Config| {
+                let d = list(&Config::default()).get(i).cloned().unwrap_or_default();
+                edit(c, &|b| *b = d.clone());
+            };
+            Section::new(&format!("{title} band {}", i + 1), params, Box::new(defaults))
+                .toggle(Box::new(move |c| band(c).enabled), Box::new(move |c, on| edit(c, &|b| b.enabled = on)))
+        })
+        .collect()
+}
+
+pub fn sections(cfg: &Config) -> Vec<Section> {
+    let mut out = vec![
+        Section::new(
+            "General",
+            vec![
+                Param::choice("Microphone channel", CHANNELS, Box::new(|c| (c.input_channel + 1).max(0) as f32), Box::new(|c, v| c.input_channel = v.round() as i32 - 1))
+                    .restart(),
+                num!("Buffer (higher is safer, lower is less delay)", 10.0, 200.0, "ms", 0, |c| c.buffer_ms).restart(),
+                num!("Input gain", -24.0, 24.0, "dB", 1, |c| c.input_gain_db),
+                num!("Output gain", -24.0, 24.0, "dB", 1, |c| c.output_gain_db),
+                Param::choice(
+                    "Noise reduction (AI suppression, hiss, hum and echo)",
+                    ON_OFF,
+                    Box::new(|c| if c.noise_suppression.enabled || c.noise_reduction.enabled { 1.0 } else { 0.0 }),
+                    Box::new(|c, v| {
+                        let on = v.round() >= 1.0;
+                        c.noise_suppression.enabled = on;
+                        c.noise_reduction.enabled = on;
+                    }),
+                ),
+            ],
+            Box::new(|c| {
+                let d = Config::default();
+                c.input_channel = d.input_channel;
+                c.buffer_ms = d.buffer_ms;
+                c.input_gain_db = d.input_gain_db;
+                c.output_gain_db = d.output_gain_db;
+                c.noise_suppression.enabled = d.noise_suppression.enabled;
+                c.noise_reduction.enabled = d.noise_reduction.enabled;
+            }),
+        ),
+        toggle!(
+            Section::new("Low cut filter", vec![num!("Cutoff frequency", 20.0, 300.0, "Hz", 0, |c| c.high_pass.freq)], Box::new(|c| c.high_pass = Default::default()),),
+            |c| c.high_pass.enabled
+        ),
+        toggle!(Section::new("AI noise suppression", vec![], Box::new(|c| c.noise_suppression = Default::default())), |c| c.noise_suppression.enabled),
+        toggle!(
+            Section::new(
+                "Noise reduction (hiss, hum and room echo)",
+                vec![
+                    num!("Background noise reduction", 0.0, 40.0, "dB", 1, |c| c.noise_reduction.noise_reduction_db),
+                    Param::number(
+                        "Room echo reduction",
+                        0.0,
+                        100.0,
+                        "percent",
+                        0,
+                        Box::new(|c| c.noise_reduction.reverb_reduction * 100.0),
+                        Box::new(|c, v| c.noise_reduction.reverb_reduction = v / 100.0)
+                    ),
+                    flag!("Automatic hum removal (50 or 60 Hz)", |c| c.noise_reduction.hum_removal),
+                ],
+                Box::new(|c| c.noise_reduction = Default::default()),
+            ),
+            |c| c.noise_reduction.enabled
+        ),
+        toggle!(
+            Section::new(
+                "Pop filter (plosive P and B reducer)",
+                vec![
+                    num!("Pop frequency limit", 60.0, 400.0, "Hz", 0, |c| c.pop_filter.frequency),
+                    num!("Sensitivity (lower catches more pops)", 0.0, 24.0, "dB", 1, |c| c.pop_filter.sensitivity_db),
+                    num!("Maximum reduction", 0.0, 40.0, "dB", 1, |c| c.pop_filter.max_reduction_db),
+                ],
+                Box::new(|c| c.pop_filter = Default::default()),
+            ),
+            |c| c.pop_filter.enabled
+        ),
+        toggle!(
+            Section::new(
+                "Noise gate",
+                vec![
+                    num!("Threshold", -90.0, 0.0, "dB", 1, |c| c.gate.threshold_db),
+                    num!("Hysteresis", 0.0, 20.0, "dB", 1, |c| c.gate.hysteresis_db),
+                    num!("Closed attenuation (minus 90 mutes fully)", -90.0, 0.0, "dB", 1, |c| c.gate.range_db),
+                    num!("Attack", 0.1, 50.0, "ms", 1, |c| c.gate.attack_ms),
+                    num!("Hold", 0.0, 2000.0, "ms", 0, |c| c.gate.hold_ms),
+                    num!("Release", 5.0, 2000.0, "ms", 0, |c| c.gate.release_ms),
+                    flag!("Use voice detection", |c| c.gate.use_voice_detection),
+                    num!("Ignore voices this much quieter than yours, such as headphone leak (0 turns off)", 0.0, 60.0, "dB", 1, |c| c.gate.ignore_quieter_db),
+                ],
+                Box::new(|c| c.gate = Default::default()),
+            ),
+            |c| c.gate.enabled
+        ),
+        toggle!(
+            Section::new(
+                "Breath and mouth noise reducer",
+                vec![
+                    num!("Reduction", 0.0, 60.0, "dB", 1, |c| c.breath.reduction_db),
+                    Param::number(
+                        "Speed after speech ends",
+                        0.0,
+                        100.0,
+                        "percent",
+                        0,
+                        Box::new(|c| c.breath.sensitivity * 100.0),
+                        Box::new(|c, v| c.breath.sensitivity = v / 100.0)
+                    ),
+                ],
+                Box::new(|c| c.breath = Default::default()),
+            ),
+            |c| c.breath.enabled
+        ),
+        toggle!(
+            Section::new(
+                "Leveler (automatic volume)",
+                vec![
+                    num!("Target level", -40.0, -6.0, "dB", 1, |c| c.leveler.target_db),
+                    num!("Maximum boost", 0.0, 30.0, "dB", 1, |c| c.leveler.max_boost_db),
+                    num!("Maximum cut", 0.0, 30.0, "dB", 1, |c| c.leveler.max_cut_db),
+                    num!("Speed", 100.0, 10000.0, "ms", 0, |c| c.leveler.speed_ms),
+                ],
+                Box::new(|c| c.leveler = Default::default()),
+            ),
+            |c| c.leveler.enabled
+        ),
+    ];
+    out.extend(eq_sections("Corrective EQ", |c| &c.eq_corrective, |c| &mut c.eq_corrective, cfg));
+    out.push(toggle!(
+        Section::new(
+            "Auto tone balance (detects dark or bright sound)",
+            vec![
+                Param::number("Strength", 0.0, 100.0, "percent", 0, Box::new(|c| c.auto_tone.strength * 100.0), Box::new(|c, v| c.auto_tone.strength = v / 100.0)),
+                num!("Maximum correction", 0.0, 12.0, "dB", 1, |c| c.auto_tone.max_correction_db),
+                num!("Measuring time", 300.0, 10000.0, "ms", 0, |c| c.auto_tone.speed_ms),
+                num!("Bass preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.bass_db),
+                num!("Warmth preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.warmth_db),
+                num!("Presence preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.presence_db),
+                num!("Air preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.air_db),
+            ],
+            Box::new(|c| c.auto_tone = Default::default()),
+        ),
+        |c| c.auto_tone.enabled
+    ));
+    out.push(toggle!(Section::new("Dynamic EQ (boom, mud and harshness control)", dynamic_eq_params(cfg), Box::new(|c| c.dynamic_eq = Default::default())), |c| c
+        .dynamic_eq
+        .enabled));
+    out.push(toggle!(
+        Section::new("Peak compressor (fast)", compressor_params("", |c| &c.compressor, |c| &mut c.compressor), Box::new(|c| c.compressor = Default::default())),
+        |c| c.compressor.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
+            "Opto compressor (smooth, parallel)",
+            vec![
+                num!("Threshold", -60.0, 0.0, "dB", 1, |c| c.opto.threshold_db),
+                num!("Ratio", 1.0, 20.0, "to 1", 1, |c| c.opto.ratio),
+                num!("Attack", 0.1, 200.0, "ms", 1, |c| c.opto.attack_ms),
+                num!("Release", 5.0, 2000.0, "ms", 0, |c| c.opto.release_ms),
+                Param::number("Parallel mix (compressed share)", 0.0, 100.0, "percent", 0, Box::new(|c| c.opto.mix * 100.0), Box::new(|c, v| c.opto.mix = v / 100.0)),
+                num!("Makeup gain", 0.0, 24.0, "dB", 1, |c| c.opto.makeup_db),
+            ],
+            Box::new(|c| c.opto = Default::default()),
+        ),
+        |c| c.opto.enabled
+    ));
+    out.extend(eq_sections("Tone EQ", |c| &c.eq_tone, |c| &mut c.eq_tone, cfg));
+    let mut mb = vec![
+        num!("Low and mid crossover", 60.0, 1000.0, "Hz", 0, |c| c.multiband.low_crossover),
+        num!("Mid and high crossover", 1000.0, 12000.0, "Hz", 0, |c| c.multiband.high_crossover),
+    ];
+    mb.extend(compressor_params("Low band", |c| &c.multiband.low, |c| &mut c.multiband.low));
+    mb.extend(compressor_params("Mid band", |c| &c.multiband.mid, |c| &mut c.multiband.mid));
+    mb.extend(compressor_params("High band", |c| &c.multiband.high, |c| &mut c.multiband.high));
+    out.push(toggle!(Section::new("Multiband compressor", mb, Box::new(|c| c.multiband = Default::default())), |c| c.multiband.enabled));
+    out.push(toggle!(
+        Section::new(
+            "Exciter (clarity and air)",
+            vec![
+                num!("Frequency", 1000.0, 12000.0, "Hz", 0, |c| c.exciter.frequency),
+                num!("Drive", 0.5, 20.0, "", 1, |c| c.exciter.drive),
+                Param::number("Mix", 0.0, 100.0, "percent", 0, Box::new(|c| c.exciter.mix * 100.0), Box::new(|c, v| c.exciter.mix = v / 100.0)),
+            ],
+            Box::new(|c| c.exciter = Default::default()),
+        ),
+        |c| c.exciter.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
+            "Saturation (warmth)",
+            vec![
+                num!("Drive", 0.1, 10.0, "", 1, |c| c.saturation.drive),
+                Param::number("Mix", 0.0, 100.0, "percent", 0, Box::new(|c| c.saturation.mix * 100.0), Box::new(|c, v| c.saturation.mix = v / 100.0)),
+            ],
+            Box::new(|c| c.saturation = Default::default()),
+        ),
+        |c| c.saturation.enabled
+    ));
+    out.extend(eq_sections("Mastering EQ", |c| &c.eq_master, |c| &mut c.eq_master, cfg));
+    let mut master = vec![
+        num!("Low and low-mid crossover", 40.0, 500.0, "Hz", 0, |c| c.master_multiband.crossover_low),
+        num!("Low-mid and high-mid crossover", 300.0, 4000.0, "Hz", 0, |c| c.master_multiband.crossover_mid),
+        num!("High-mid and high crossover", 2000.0, 16000.0, "Hz", 0, |c| c.master_multiband.crossover_high),
+    ];
+    master.extend(compressor_params("Low band", |c| &c.master_multiband.low, |c| &mut c.master_multiband.low));
+    master.extend(compressor_params("Low-mid band", |c| &c.master_multiband.low_mid, |c| &mut c.master_multiband.low_mid));
+    master.extend(compressor_params("High-mid band", |c| &c.master_multiband.high_mid, |c| &mut c.master_multiband.high_mid));
+    master.extend(compressor_params("High band", |c| &c.master_multiband.high, |c| &mut c.master_multiband.high));
+    out.push(toggle!(Section::new("Mastering multiband compressor (4 bands)", master, Box::new(|c| c.master_multiband = Default::default())), |c| c
+        .master_multiband
+        .enabled));
+    out.push(toggle!(
+        Section::new(
+            "Background noise guard (keeps mic rumble and hiss from being boosted)",
+            vec![
+                num!("Works on sound up to this far above the mic noise", 0.0, 30.0, "dB", 1, |c| c.noise_guard.margin_db),
+                num!("Maximum reduction", 0.0, 40.0, "dB", 1, |c| c.noise_guard.max_reduction_db),
+            ],
+            Box::new(|c| c.noise_guard = Default::default()),
+        ),
+        |c| c.noise_guard.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
+            "Limiter",
+            vec![
+                num!("Ceiling", -12.0, 0.0, "dB", 1, |c| c.limiter.ceiling_db),
+                num!("Lookahead", 0.5, 10.0, "ms", 1, |c| c.limiter.lookahead_ms),
+                num!("Release", 5.0, 1000.0, "ms", 0, |c| c.limiter.release_ms),
+                flag!("True peak detection", |c| c.limiter.true_peak),
+            ],
+            Box::new(|c| c.limiter = Default::default()),
+        ),
+        |c| c.limiter.enabled
+    ));
+    out
+}

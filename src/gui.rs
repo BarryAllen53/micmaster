@@ -1,0 +1,711 @@
+use crate::audio::{device_ref, list_inputs, list_outputs, position_of, Engine};
+use crate::config::{Config, DeviceRef};
+use crate::meters::Meters;
+use crate::params::{sections, Section};
+use cpal::traits::HostTrait;
+use native_windows_gui as nwg;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MARGIN: i32 = 12;
+const LABEL_W: i32 = 230;
+const FIELD_X: i32 = MARGIN + LABEL_W + 8;
+const FIELD_W: i32 = 440;
+const WIDTH: i32 = FIELD_X + FIELD_W + MARGIN;
+const ROW: i32 = 34;
+const RETRY: Duration = Duration::from_secs(3);
+
+#[derive(PartialEq, Clone, Copy)]
+enum ValueMode {
+    Number,
+    Switch,
+    Choice,
+}
+
+#[derive(Default)]
+struct Controls {
+    window: nwg::Window,
+    input_label: nwg::Label,
+    input_combo: nwg::ComboBox<String>,
+    output_label: nwg::Label,
+    output_combo: nwg::ComboBox<String>,
+    refresh_btn: nwg::Button,
+    start_btn: nwg::Button,
+    bypass_chk: nwg::CheckBox,
+    effect_label: nwg::Label,
+    effect_combo: nwg::ComboBox<String>,
+    enabled_chk: nwg::CheckBox,
+    settings_label: nwg::Label,
+    settings_list: nwg::ListBox<String>,
+    value_label: nwg::Label,
+    value_edit: nwg::TextInput,
+    value_chk: nwg::CheckBox,
+    value_combo: nwg::ComboBox<String>,
+    apply_btn: nwg::Button,
+    reset_effect_btn: nwg::Button,
+    reset_all_btn: nwg::Button,
+    status_label: nwg::Label,
+    status_box: nwg::TextBox,
+    timer: nwg::AnimationTimer,
+}
+
+struct State {
+    cfg: Config,
+    path: PathBuf,
+    sections: Vec<Section>,
+    inputs: Vec<DeviceRef>,
+    outputs: Vec<DeviceRef>,
+    engine: Option<Engine>,
+    want_running: bool,
+    problem: Option<String>,
+    retry_at: Option<Instant>,
+    meters: Arc<Meters>,
+    bypass: Arc<AtomicBool>,
+}
+
+pub struct App {
+    c: Controls,
+    s: RefCell<State>,
+}
+
+fn enable_mnemonic(label: &nwg::Label) {
+    use winapi::um::winuser::{GetWindowLongW, InvalidateRect, SetWindowLongW, GWL_STYLE, SS_NOPREFIX};
+    if let Some(hwnd) = label.handle.hwnd() {
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_STYLE);
+            SetWindowLongW(hwnd, GWL_STYLE, style & !(SS_NOPREFIX as i32));
+            InvalidateRect(hwnd, std::ptr::null(), 1);
+        }
+    }
+}
+
+fn label(parent: &nwg::Window, out: &mut nwg::Label, text: &str, pos: (i32, i32), size: (i32, i32)) -> Result<(), nwg::NwgError> {
+    nwg::Label::builder().parent(parent).text(text).position(pos).size(size).build(out)?;
+    enable_mnemonic(out);
+    Ok(())
+}
+
+fn build_controls() -> Result<Controls, nwg::NwgError> {
+    let mut c = Controls::default();
+    let mut font = nwg::Font::default();
+    nwg::Font::builder().family("Segoe UI").size(18).build(&mut font)?;
+    nwg::Font::set_global_default(Some(font));
+
+    let mut y = MARGIN;
+    let height = 14 * ROW + 170;
+    nwg::Window::builder()
+        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX | nwg::WindowFlags::VISIBLE)
+        .size((WIDTH, height))
+        .center(true)
+        .title("MicMaster - studio microphone processor")
+        .build(&mut c.window)?;
+    let w = &c.window;
+
+    label(w, &mut c.input_label, "&Input device (microphone):", (MARGIN, y + 4), (LABEL_W, 24))?;
+    nwg::ComboBox::builder().parent(w).position((FIELD_X, y)).size((FIELD_W, 300)).build(&mut c.input_combo)?;
+    y += ROW;
+    label(w, &mut c.output_label, "&Output device (processed audio goes here):", (MARGIN, y + 4), (LABEL_W, 24))?;
+    nwg::ComboBox::builder().parent(w).position((FIELD_X, y)).size((FIELD_W, 300)).build(&mut c.output_combo)?;
+    y += ROW + 4;
+
+    nwg::Button::builder().parent(w).text("&Refresh device lists").position((MARGIN, y)).size((200, 30)).build(&mut c.refresh_btn)?;
+    nwg::Button::builder().parent(w).text("&Start processing").position((MARGIN + 210, y)).size((200, 30)).build(&mut c.start_btn)?;
+    nwg::CheckBox::builder()
+        .parent(w)
+        .text("&Bypass (send raw microphone)")
+        .position((MARGIN + 420, y + 3))
+        .size((WIDTH - MARGIN * 2 - 420, 26))
+        .build(&mut c.bypass_chk)?;
+    y += ROW + 14;
+
+    label(w, &mut c.effect_label, "&Effect:", (MARGIN, y + 4), (LABEL_W, 24))?;
+    nwg::ComboBox::builder().parent(w).position((FIELD_X, y)).size((FIELD_W, 500)).build(&mut c.effect_combo)?;
+    y += ROW;
+    nwg::CheckBox::builder().parent(w).text("Effect e&nabled").position((FIELD_X, y)).size((FIELD_W, 26)).build(&mut c.enabled_chk)?;
+    y += ROW;
+
+    label(w, &mut c.settings_label, "Se&ttings of this effect:", (MARGIN, y), (WIDTH - MARGIN * 2, 22))?;
+    y += 24;
+    nwg::ListBox::builder().parent(w).position((MARGIN, y)).size((WIDTH - MARGIN * 2, 190)).build(&mut c.settings_list)?;
+    y += 196;
+
+    label(w, &mut c.value_label, "New &value for the selected setting:", (MARGIN, y + 4), (LABEL_W, 24))?;
+    nwg::TextInput::builder()
+        .parent(w)
+        .flags(nwg::TextInputFlags::VISIBLE | nwg::TextInputFlags::TAB_STOP)
+        .position((FIELD_X, y))
+        .size((FIELD_W - 130, 28))
+        .build(&mut c.value_edit)?;
+    nwg::CheckBox::builder().parent(w).flags(nwg::CheckBoxFlags::TAB_STOP).position((FIELD_X, y + 1)).size((FIELD_W, 26)).build(&mut c.value_chk)?;
+    nwg::ComboBox::builder().parent(w).flags(nwg::ComboBoxFlags::TAB_STOP).position((FIELD_X, y)).size((FIELD_W, 300)).build(&mut c.value_combo)?;
+    nwg::Button::builder().parent(w).text("&Apply").position((FIELD_X + FIELD_W - 120, y)).size((120, 28)).build(&mut c.apply_btn)?;
+    y += ROW + 4;
+
+    nwg::Button::builder().parent(w).text("Reset this effect to &defaults").position((MARGIN, y)).size((260, 30)).build(&mut c.reset_effect_btn)?;
+    nwg::Button::builder().parent(w).text("Reset a&ll effects to defaults").position((MARGIN + 270, y)).size((260, 30)).build(&mut c.reset_all_btn)?;
+    y += ROW + 10;
+
+    label(w, &mut c.status_label, "Status and live &meters (updates when not focused):", (MARGIN, y), (WIDTH - MARGIN * 2, 22))?;
+    y += 24;
+    nwg::TextBox::builder()
+        .parent(w)
+        .flags(nwg::TextBoxFlags::VISIBLE | nwg::TextBoxFlags::TAB_STOP | nwg::TextBoxFlags::VSCROLL | nwg::TextBoxFlags::AUTOVSCROLL)
+        .readonly(true)
+        .position((MARGIN, y))
+        .size((WIDTH - MARGIN * 2, 150))
+        .build(&mut c.status_box)?;
+
+    nwg::AnimationTimer::builder().parent(w).interval(Duration::from_millis(500)).active(true).build(&mut c.timer)?;
+    Ok(c)
+}
+
+fn hum_report(hz: f32) -> String {
+    if hz > 0.0 {
+        format!("Mains hum at {hz:.0} Hz is being removed.")
+    } else {
+        "No mains hum detected.".to_string()
+    }
+}
+
+fn tone_report(m: &Meters, enabled: bool) -> String {
+    if !enabled {
+        return "\r\nAuto tone balance is off.".to_string();
+    }
+    if m.tone_active.get() < 0.5 {
+        return "\r\nTone: listening to your voice, keep talking for a moment.".to_string();
+    }
+    let d: Vec<f32> = m.tone_detected.iter().map(|v| v.get()).collect();
+    let c: Vec<f32> = m.tone_correction.iter().map(|v| v.get()).collect();
+    let words = [
+        ("too much bass, boomy", "lacking bass, thin"),
+        ("muddy low mids", "too little warmth"),
+        ("harsh presence", "lacking presence, unclear"),
+        ("too much air, hissy", "lacking air, dull"),
+    ];
+    let lows = (d[0] + d[1]) / 2.0;
+    let highs = (d[2] + d[3]) / 2.0;
+    let overall = if highs - lows < -4.0 {
+        "dark (more low tone than high tone)"
+    } else if highs - lows > 4.0 {
+        "bright (more high tone than low tone)"
+    } else {
+        "balanced between low and high tone"
+    };
+    let details: Vec<&str> = d.iter().zip(words.iter()).filter(|(v, _)| v.abs() > 3.0).map(|(v, w)| if *v > 0.0 { w.0 } else { w.1 }).collect();
+    let details = if details.is_empty() { String::new() } else { format!(": {}", details.join(", ")) };
+    format!("\r\nDetected tone: {overall}{details}. Auto correction: bass {:+.1}, warmth {:+.1}, presence {:+.1}, air {:+.1} dB.", c[0], c[1], c[2], c[3])
+}
+
+fn cable_hint(outputs: &[DeviceRef]) -> Option<usize> {
+    outputs.iter().position(|d| {
+        let n = d.name.to_lowercase();
+        n.contains("cable input") || n.contains("voicemeeter input") || n.contains("virtual")
+    })
+}
+
+impl App {
+    pub fn run(path: PathBuf) -> Result<(), nwg::NwgError> {
+        nwg::init()?;
+        let c = build_controls()?;
+        let saved_devices = matches!(Config::load(&path), Ok(Some(ref cfg)) if cfg.input_device.is_some() && cfg.output_device.is_some());
+        let cfg = match Config::load(&path) {
+            Ok(Some(cfg)) => cfg,
+            Ok(None) => Config::default(),
+            Err(e) => {
+                nwg::modal_error_message(&c.window, "MicMaster", &format!("{e:#}\n\nDefault settings will be used."));
+                Config::default()
+            }
+        };
+        let sections = sections(&cfg);
+        let app = Rc::new(App {
+            c,
+            s: RefCell::new(State {
+                cfg,
+                path,
+                sections,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                engine: None,
+                want_running: false,
+                problem: None,
+                retry_at: None,
+                meters: Arc::new(Meters::new()),
+                bypass: Arc::new(AtomicBool::new(false)),
+            }),
+        });
+        app.refresh_devices();
+        app.fill_effects(0);
+        if saved_devices {
+            app.start(false);
+        }
+        app.update_status(true);
+        app.c.input_combo.set_focus();
+
+        let handler_app = app.clone();
+        let handler = nwg::full_bind_event_handler(&app.c.window.handle, move |evt, _data, handle| {
+            handler_app.on_event(evt, handle);
+        });
+        nwg::dispatch_thread_events();
+        nwg::unbind_event_handler(&handler);
+        app.s.borrow_mut().engine = None;
+        Ok(())
+    }
+
+    fn on_event(&self, evt: nwg::Event, handle: nwg::ControlHandle) {
+        use nwg::Event as E;
+        let c = &self.c;
+        match evt {
+            E::OnWindowClose if handle == c.window.handle => nwg::stop_thread_dispatch(),
+            E::OnTimerTick if handle == c.timer.handle => self.tick(),
+            E::OnComboxBoxSelection if handle == c.input_combo.handle => self.device_chosen(true),
+            E::OnComboxBoxSelection if handle == c.output_combo.handle => self.device_chosen(false),
+            E::OnComboxBoxSelection if handle == c.effect_combo.handle => self.show_section(),
+            E::OnListBoxSelect if handle == c.settings_list.handle => self.show_value(),
+            E::OnButtonClick if handle == c.refresh_btn.handle => self.refresh_devices(),
+            E::OnButtonClick if handle == c.start_btn.handle => self.toggle_running(),
+            E::OnButtonClick if handle == c.bypass_chk.handle => self.toggle_bypass(),
+            E::OnButtonClick if handle == c.enabled_chk.handle => self.toggle_effect(),
+            E::OnButtonClick if handle == c.apply_btn.handle => self.apply_value(),
+            E::OnButtonClick if handle == c.value_chk.handle => self.apply_switch(),
+            E::OnComboxBoxSelection if handle == c.value_combo.handle => self.apply_choice(),
+            E::OnButtonClick if handle == c.reset_effect_btn.handle => self.reset_effect(),
+            E::OnButtonClick if handle == c.reset_all_btn.handle => self.reset_all(),
+            E::OnKeyEnter if handle == c.window.handle => {
+                if c.value_edit.focus() {
+                    self.apply_value();
+                } else if c.settings_list.focus() {
+                    self.focus_value();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn error(&self, text: &str) {
+        nwg::modal_error_message(&self.c.window, "MicMaster", text);
+    }
+
+    fn save(&self) {
+        let s = self.s.borrow();
+        if let Err(e) = s.cfg.save(&s.path) {
+            drop(s);
+            self.error(&format!("Could not save settings: {e:#}"));
+        }
+    }
+
+    fn refresh_devices(&self) {
+        let host = cpal::default_host();
+        let inputs: Vec<DeviceRef> = list_inputs(&host).iter().map(device_ref).collect();
+        let outputs: Vec<DeviceRef> = list_outputs(&host).iter().map(device_ref).collect();
+        let mut s = self.s.borrow_mut();
+        let in_sel = match &s.cfg.input_device {
+            Some(d) => position_of(&inputs, d),
+            None => {
+                let def = host.default_input_device().map(|d| device_ref(&d));
+                let pos = def.and_then(|d| position_of(&inputs, &d)).or((!inputs.is_empty()).then_some(0));
+                s.cfg.input_device = pos.map(|p| inputs[p].clone());
+                pos
+            }
+        };
+        let out_sel = match &s.cfg.output_device {
+            Some(d) => position_of(&outputs, d),
+            None => {
+                let pos = cable_hint(&outputs);
+                s.cfg.output_device = pos.map(|p| outputs[p].clone());
+                pos
+            }
+        };
+        self.c.input_combo.set_collection(inputs.iter().map(|d| d.name.clone()).collect());
+        self.c.output_combo.set_collection(outputs.iter().map(|d| d.name.clone()).collect());
+        self.c.input_combo.set_selection(in_sel);
+        self.c.output_combo.set_selection(out_sel);
+        s.inputs = inputs;
+        s.outputs = outputs;
+    }
+
+    fn device_chosen(&self, input: bool) {
+        let restart = {
+            let mut s = self.s.borrow_mut();
+            let (combo, list) = if input { (&self.c.input_combo, &s.inputs) } else { (&self.c.output_combo, &s.outputs) };
+            let Some(d) = combo.selection().and_then(|i| list.get(i).cloned()) else {
+                return;
+            };
+            if input {
+                s.cfg.input_device = Some(d);
+            } else {
+                s.cfg.output_device = Some(d);
+            }
+            s.want_running
+        };
+        self.save();
+        if restart {
+            self.start(true);
+        }
+    }
+
+    fn start(&self, report: bool) {
+        let result = {
+            let mut s = self.s.borrow_mut();
+            s.engine = None;
+            s.want_running = true;
+            s.meters = Arc::new(Meters::new());
+            let r = Engine::start(&s.cfg, s.meters.clone(), s.bypass.clone());
+            match r {
+                Ok(engine) => {
+                    s.engine = Some(engine);
+                    s.problem = None;
+                    s.retry_at = None;
+                    Ok(())
+                }
+                Err(e) => {
+                    let text = format!("{e:#}");
+                    s.problem = Some(text.clone());
+                    s.retry_at = Some(Instant::now() + RETRY);
+                    Err(text)
+                }
+            }
+        };
+        self.c.start_btn.set_text("&Stop processing");
+        if let Err(text) = result {
+            if report {
+                self.error(&format!("Could not start audio: {text}\n\nMicMaster will keep retrying every 3 seconds."));
+            }
+        }
+        self.update_status(true);
+    }
+
+    fn stop(&self) {
+        {
+            let mut s = self.s.borrow_mut();
+            s.engine = None;
+            s.want_running = false;
+            s.problem = None;
+            s.retry_at = None;
+        }
+        self.c.start_btn.set_text("&Start processing");
+        self.update_status(true);
+    }
+
+    fn toggle_running(&self) {
+        let running = self.s.borrow().want_running;
+        if running {
+            self.stop();
+        } else {
+            self.save();
+            self.start(true);
+        }
+    }
+
+    fn toggle_bypass(&self) {
+        let on = self.c.bypass_chk.check_state() == nwg::CheckBoxState::Checked;
+        self.s.borrow().bypass.store(on, Ordering::Relaxed);
+        self.update_status(true);
+    }
+
+    fn tick(&self) {
+        let retry = {
+            let mut s = self.s.borrow_mut();
+            if let Some(fault) = s.engine.as_ref().and_then(|e| e.fault()) {
+                s.engine = None;
+                s.problem = Some(fault);
+                s.retry_at = Some(Instant::now() + RETRY);
+            }
+            s.want_running && s.engine.is_none() && s.retry_at.is_some_and(|t| Instant::now() >= t)
+        };
+        if retry {
+            self.start(false);
+        }
+        self.update_status(false);
+    }
+
+    fn update_status(&self, force: bool) {
+        if self.c.status_box.focus() && !force {
+            return;
+        }
+        let s = self.s.borrow();
+        let m = &s.meters;
+        let state = match (&s.engine, s.want_running, &s.problem) {
+            (Some(e), _, _) => format!("Running: {}.", e.description),
+            (None, true, Some(p)) => format!("Problem: {p}. Retrying every 3 seconds."),
+            (None, true, None) => "Starting.".to_string(),
+            (None, false, _) => "Stopped. Press Start processing to begin.".to_string(),
+        };
+        let bypass = if s.bypass.load(Ordering::Relaxed) { " Bypass is on: the raw microphone is being sent." } else { "" };
+        let mut text = format!("{state}{bypass}");
+        if s.engine.is_some() {
+            text.push_str(&format!(
+                "\r\nInput level {:.0} dB, output level {:.0} dB.\r\nVoice detected: {} ({:.0} percent). Gate {}. Breath and mouth noise reducer {}. Background noise reduced by {:.1} dB. {}\r\n{}\r\nReductions: pop filter {:.1} dB, dynamic EQ {:.1} dB, peak compressor {:.1} dB, opto compressor {:.1} dB, multiband {:.1} dB, mastering multiband {:.1} dB, background noise guard {:.1} dB, limiter {:.1} dB. Leveler gain {:+.1} dB.\r\nBuffer {:.0} ms. Audio glitches since start: {}.",
+                m.input_db.get().max(-99.0),
+                m.output_db.get().max(-99.0),
+                if m.vad.get() > 0.5 { "yes" } else { "no" },
+                m.vad.get() * 100.0,
+                if m.gate_open.get() > 0.5 { "open" } else { "closed" },
+                if m.breath.get() > 0.5 { "reducing a sound" } else { "idle" },
+                m.noise_reduction_db.get(),
+                hum_report(m.hum_hz.get()),
+                tone_report(m, s.cfg.auto_tone.enabled),
+                m.pop_gr.get(),
+                m.dynamic_eq_gr.get(),
+                m.compressor_gr.get(),
+                m.opto_gr.get(),
+                m.multiband_gr.get(),
+                m.master_gr.get(),
+                m.guard_gr.get(),
+                m.limiter_gr.get(),
+                m.leveler_db.get(),
+                m.buffer_ms.get(),
+                m.xruns.load(Ordering::Relaxed),
+            ));
+        }
+        drop(s);
+        if self.c.status_box.text() != text {
+            self.c.status_box.set_text(&text);
+        }
+    }
+
+    fn fill_effects(&self, select: usize) {
+        let titles: Vec<String> = {
+            let s = self.s.borrow();
+            s.sections.iter().map(|sec| sec.title(&s.cfg)).collect()
+        };
+        let select = select.min(titles.len().saturating_sub(1));
+        self.c.effect_combo.set_collection(titles);
+        self.c.effect_combo.set_selection(Some(select));
+        self.show_section();
+    }
+
+    fn current_section(&self) -> usize {
+        self.c.effect_combo.selection().unwrap_or(0)
+    }
+
+    fn show_section(&self) {
+        let idx = self.current_section();
+        let s = self.s.borrow();
+        let Some(sec) = s.sections.get(idx) else {
+            return;
+        };
+        match sec.is_enabled(&s.cfg) {
+            Some(on) => {
+                self.c.enabled_chk.set_enabled(true);
+                self.c.enabled_chk.set_text("Effect e&nabled");
+                self.c.enabled_chk.set_check_state(if on { nwg::CheckBoxState::Checked } else { nwg::CheckBoxState::Unchecked });
+            }
+            None => {
+                self.c.enabled_chk.set_check_state(nwg::CheckBoxState::Checked);
+                self.c.enabled_chk.set_text("Always on (general settings)");
+                self.c.enabled_chk.set_enabled(false);
+            }
+        }
+        let items: Vec<String> = if sec.params.is_empty() {
+            vec!["This effect has no adjustable settings. Use the Effect enabled check box to turn it on or off.".to_string()]
+        } else {
+            sec.params.iter().map(|p| p.list_text(&s.cfg)).collect()
+        };
+        drop(s);
+        self.c.settings_list.set_collection(items);
+        self.c.settings_list.set_selection(Some(0));
+        self.show_value();
+    }
+
+    fn show_value(&self) {
+        let c = &self.c;
+        let s = self.s.borrow();
+        let param = s.sections.get(self.current_section()).and_then(|sec| c.settings_list.selection().and_then(|i| sec.params.get(i)));
+        let mode = match param {
+            Some(p) if p.is_switch() => {
+                c.value_chk.set_text(&p.name);
+                let on = p.choice_index(&s.cfg) == 1;
+                c.value_chk.set_check_state(if on { nwg::CheckBoxState::Checked } else { nwg::CheckBoxState::Unchecked });
+                ValueMode::Switch
+            }
+            Some(p) => match p.choices() {
+                Some(options) => {
+                    c.value_combo.set_collection(options.iter().map(|o| o.to_string()).collect());
+                    c.value_combo.set_selection(Some(p.choice_index(&s.cfg).min(options.len() - 1)));
+                    ValueMode::Choice
+                }
+                None => {
+                    c.value_edit.set_text(&p.value_text(&s.cfg));
+                    ValueMode::Number
+                }
+            },
+            None => {
+                c.value_edit.set_text("");
+                ValueMode::Number
+            }
+        };
+        drop(s);
+        c.value_edit.set_visible(mode == ValueMode::Number);
+        c.apply_btn.set_visible(mode == ValueMode::Number);
+        c.value_chk.set_visible(mode == ValueMode::Switch);
+        c.value_combo.set_visible(mode == ValueMode::Choice);
+        c.value_label.set_text(match mode {
+            ValueMode::Switch => "Turn the selected setting on or off (&value):",
+            ValueMode::Choice => "Choose a &value for the selected setting:",
+            ValueMode::Number => "New &value for the selected setting:",
+        });
+        enable_mnemonic(&c.value_label);
+    }
+
+    fn focus_value(&self) {
+        let c = &self.c;
+        if c.value_chk.visible() {
+            c.value_chk.set_focus();
+        } else if c.value_combo.visible() {
+            c.value_combo.set_focus();
+        } else {
+            c.value_edit.set_focus();
+            c.value_edit.set_selection(0..c.value_edit.len());
+        }
+    }
+
+    fn selected_param(&self) -> Option<(usize, usize)> {
+        let item = self.c.settings_list.selection()?;
+        let sec = self.current_section();
+        let s = self.s.borrow();
+        s.sections.get(sec)?.params.get(item)?;
+        Some((sec, item))
+    }
+
+    fn set_choice_value(&self, index: usize) {
+        let Some((sec, item)) = self.selected_param() else {
+            return;
+        };
+        let restart = {
+            let mut s = self.s.borrow_mut();
+            let State { sections, cfg, .. } = &mut *s;
+            let p = &sections[sec].params[item];
+            if p.choice_index(cfg) == index {
+                return;
+            }
+            p.set_choice(cfg, index);
+            p.needs_restart
+        };
+        self.refresh_lists();
+        self.push_change(restart);
+    }
+
+    fn apply_switch(&self) {
+        let on = self.c.value_chk.check_state() == nwg::CheckBoxState::Checked;
+        self.set_choice_value(usize::from(on));
+    }
+
+    fn apply_choice(&self) {
+        if let Some(index) = self.c.value_combo.selection() {
+            self.set_choice_value(index);
+        }
+    }
+
+    fn push_change(&self, needs_restart: bool) {
+        self.save();
+        let s = self.s.borrow();
+        if needs_restart {
+            let running = s.want_running;
+            drop(s);
+            if running {
+                self.start(true);
+            }
+        } else if let Some(e) = &s.engine {
+            e.update(&s.cfg);
+        }
+    }
+
+    fn refresh_lists(&self) {
+        let sec_idx = self.current_section();
+        let item = self.c.settings_list.selection();
+        let titles: Vec<String> = {
+            let s = self.s.borrow();
+            s.sections.iter().map(|sec| sec.title(&s.cfg)).collect()
+        };
+        self.c.effect_combo.set_collection(titles);
+        self.c.effect_combo.set_selection(Some(sec_idx));
+        let items: Vec<String> = {
+            let s = self.s.borrow();
+            match s.sections.get(sec_idx) {
+                Some(sec) if !sec.params.is_empty() => sec.params.iter().map(|p| p.list_text(&s.cfg)).collect(),
+                _ => return,
+            }
+        };
+        self.c.settings_list.set_collection(items);
+        self.c.settings_list.set_selection(item.or(Some(0)));
+    }
+
+    fn apply_value(&self) {
+        let sec_idx = self.current_section();
+        let Some(item) = self.c.settings_list.selection() else {
+            self.error("Select a setting in the settings list first.");
+            return;
+        };
+        let text = self.c.value_edit.text();
+        let outcome = {
+            let mut s = self.s.borrow_mut();
+            let State { sections, cfg, .. } = &mut *s;
+            match sections.get(sec_idx).and_then(|sec| sec.params.get(item)) {
+                Some(p) => p.apply(cfg, &text).map(|_| (p.needs_restart, p.value_text(cfg))),
+                None => return,
+            }
+        };
+        match outcome {
+            Ok((restart, value)) => {
+                self.c.value_edit.set_text(&value);
+                self.refresh_lists();
+                self.push_change(restart);
+                self.c.value_edit.set_selection(0..self.c.value_edit.len());
+            }
+            Err(msg) => {
+                self.error(&msg);
+                self.c.value_edit.set_focus();
+            }
+        }
+    }
+
+    fn toggle_effect(&self) {
+        let on = self.c.enabled_chk.check_state() == nwg::CheckBoxState::Checked;
+        {
+            let mut s = self.s.borrow_mut();
+            let State { sections, cfg, .. } = &mut *s;
+            if let Some(sec) = sections.get(self.current_section()) {
+                sec.set_enabled(cfg, on);
+            }
+        }
+        self.refresh_lists();
+        self.push_change(false);
+    }
+
+    fn reset_effect(&self) {
+        let idx = self.current_section();
+        {
+            let mut s = self.s.borrow_mut();
+            let State { sections, cfg, .. } = &mut *s;
+            if let Some(sec) = sections.get(idx) {
+                sec.reset(cfg);
+            }
+        }
+        self.fill_effects(idx);
+        self.push_change(idx == 0);
+    }
+
+    fn reset_all(&self) {
+        let params = nwg::MessageParams {
+            title: "MicMaster",
+            content: "Reset every effect to its default settings? Your device choices are kept.",
+            buttons: nwg::MessageButtons::YesNo,
+            icons: nwg::MessageIcons::Question,
+        };
+        if nwg::modal_message(&self.c.window, &params) != nwg::MessageChoice::Yes {
+            return;
+        }
+        {
+            let mut s = self.s.borrow_mut();
+            let fresh = Config { input_device: s.cfg.input_device.clone(), output_device: s.cfg.output_device.clone(), ..Config::default() };
+            s.sections = sections(&fresh);
+            s.cfg = fresh;
+        }
+        self.fill_effects(0);
+        self.push_change(true);
+    }
+}

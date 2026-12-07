@@ -1,0 +1,34 @@
+name: Accessibility problem
+description: A control is hard to use with a screen reader or keyboard.
+labels: ["accessibility"]
+body:
+  - type: dropdown
+    id: reader
+    attributes:
+      label: Screen reader
+      options:
+        - NVDA
+        - JAWS
+        - Narrator
+        - Other
+        - None, keyboard only
+    validations:
+      required: true
+  - type: input
+    id: reader_version
+    attributes:
+      label: Screen reader version
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is read or works wrongly
+      description: Which control, what you pressed, what was spoken and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MicMaster version
+      placeholder: v1.2.0
+    validations:
+      required: true

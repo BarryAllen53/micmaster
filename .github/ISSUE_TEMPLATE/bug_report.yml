@@ -1,0 +1,52 @@
+name: Bug report
+description: Something does not work or sounds wrong.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Choose ...
+        2. Turn on ...
+        3. Speak ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MicMaster version
+      placeholder: v1.2.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: devices
+    attributes:
+      label: Microphone and output device
+      placeholder: Headset microphone, CABLE Input
+  - type: textarea
+    id: status
+    attributes:
+      label: Status box text
+      description: Copy the text from the status and live meters box while the problem happens.
+      render: text
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings file
+      description: Paste micmaster.json if your settings matter for the problem. Remove device names you do not want to share.
+      render: json
