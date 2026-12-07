@@ -29,6 +29,6 @@ body:
     id: version
     attributes:
       label: MicMaster version
-      placeholder: v1.2.0
+      placeholder: v1.3.0
     validations:
       required: true

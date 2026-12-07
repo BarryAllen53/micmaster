@@ -17,6 +17,8 @@ The whole interface is built from standard Windows controls, so it works with sc
 - **Automatic tone balance:** measures whether your voice sounds dark or bright and gently corrects bass, warmth, presence and air.
 - **Mixing:** leveler, corrective EQ, dynamic EQ, fast peak compressor, smooth parallel opto compressor, tone EQ, 3-band multiband compressor, exciter and saturation.
 - **Mastering:** mastering EQ, 4-band mastering compressor and a true-peak lookahead limiter.
+- **Runs in the background:** closing the window keeps MicMaster running in the notification area, with a menu for start and stop, bypass, noise reduction, presets, starting with Windows and exit.
+- **Presets:** six built-in presets and your own saved presets, available from the window and the notification area menu.
 - **Live changes:** effect settings apply instantly without dropouts and are saved automatically.
 - **Live status:** input and output levels, voice detection, gate state, detected tone and the reduction of every effect, readable as text.
 
@@ -75,6 +77,39 @@ cargo build --release
 
 Use **Bypass** to compare your raw microphone with the processed voice.
 
+## Running in the background
+
+Closing the window does not stop MicMaster. It keeps processing and stays in the notification area, the hidden icons next to the clock.
+
+- Click the icon, or select it with the keyboard and press Enter, to open the window.
+- Right-click the icon, or select it and press the Applications key or Shift+F10, to open its menu:
+  - Open MicMaster
+  - Start or stop processing
+  - Bypass
+  - Noise reduction
+  - Presets
+  - Start with Windows
+  - Exit MicMaster
+- To reach the notification area with the keyboard, press Windows+B, then use the arrow keys. Hidden icons are behind the "Show hidden icons" button.
+- **Start with Windows in the background** starts MicMaster hidden in the notification area when you sign in. If no devices are chosen yet, the window opens instead.
+
+Only one copy of MicMaster runs at a time. Starting it again opens the window of the copy that is already running.
+
+## Presets
+
+A preset changes the effects. Your devices, microphone channel, buffer and input and output gain stay as they are.
+
+| Preset | For |
+| --- | --- |
+| Studio voice | The full mix and master, the default |
+| Natural voice (light processing) | Gentle compression, no coloring effects |
+| Broadcast voice (radio style) | Dense, present, radio-like voice |
+| Headset for games and chat | Headset microphones close to the mouth |
+| Noisy room | Strong noise, echo and leak reduction |
+| Clean (noise removal only) | Only noise removal, gate and limiter |
+
+To save your own preset, type a name in **New preset name** and press **Create preset**. Saved presets are stored as files in the `presets` folder next to the settings file, and appear in the preset list and in the notification area menu.
+
 ## Keyboard shortcuts
 
 | Shortcut | Control |
@@ -84,6 +119,12 @@ Use **Bypass** to compare your raw microphone with the processed voice.
 | Alt+R | Refresh device lists |
 | Alt+S | Start or stop processing |
 | Alt+B | Bypass |
+| Alt+P | Preset list |
+| Alt+U | Use the selected preset |
+| Alt+H | Delete the selected preset |
+| Alt+W | New preset name |
+| Alt+C | Create preset from the current settings |
+| Alt+K | Start with Windows in the background |
 | Alt+E | Effect list |
 | Alt+N | Effect enabled |
 | Alt+T | Settings of the selected effect |
@@ -93,7 +134,7 @@ Use **Bypass** to compare your raw microphone with the processed voice.
 | Alt+L | Reset all effects to defaults |
 | Alt+M | Status and live meters |
 
-In the settings list, press Enter to jump to the value. On and off settings are check boxes, multiple choice settings are drop-down lists and numbers are typed and applied with Enter.
+In the preset list, Enter uses the selected preset. In the settings list, press Enter to jump to the value. On and off settings are check boxes, multiple choice settings are drop-down lists and numbers are typed and applied with Enter.
 
 ## Command line
 
@@ -101,7 +142,7 @@ In the settings list, press Enter to jump to the value. On and off settings are 
 micmaster.exe --config D:\profiles\podcast.json
 ```
 
-`--config` chooses another settings file, so you can keep several profiles.
+`--config` chooses another settings file. `--background` starts MicMaster hidden in the notification area.
 
 ## Troubleshooting
 

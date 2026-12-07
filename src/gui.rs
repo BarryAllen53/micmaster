@@ -2,9 +2,11 @@ use crate::audio::{device_ref, list_inputs, list_outputs, position_of, Engine};
 use crate::config::{Config, DeviceRef};
 use crate::meters::Meters;
 use crate::params::{sections, Section};
+use crate::presets::{self, Preset};
+use crate::tray::{self, Entry, Tray};
 use cpal::traits::HostTrait;
 use native_windows_gui as nwg;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +20,17 @@ const FIELD_W: i32 = 440;
 const WIDTH: i32 = FIELD_X + FIELD_W + MARGIN;
 const ROW: i32 = 34;
 const RETRY: Duration = Duration::from_secs(3);
+pub const TITLE: &str = "MicMaster - studio microphone processor";
+pub const WINDOW_CLASS: &str = "NativeWindowsGuiWindow";
+const RAW_HANDLER_ID: usize = 0x1_0001;
+const MENU_OPEN: u32 = 1;
+const MENU_RUN: u32 = 2;
+const MENU_BYPASS: u32 = 3;
+const MENU_NOISE: u32 = 4;
+const MENU_MANAGE: u32 = 5;
+const MENU_STARTUP: u32 = 6;
+const MENU_EXIT: u32 = 7;
+const MENU_PRESET_BASE: u32 = 100;
 
 #[derive(PartialEq, Clone, Copy)]
 enum ValueMode {
@@ -36,6 +49,14 @@ struct Controls {
     refresh_btn: nwg::Button,
     start_btn: nwg::Button,
     bypass_chk: nwg::CheckBox,
+    preset_label: nwg::Label,
+    preset_combo: nwg::ComboBox<String>,
+    use_preset_btn: nwg::Button,
+    delete_preset_btn: nwg::Button,
+    startup_chk: nwg::CheckBox,
+    new_preset_label: nwg::Label,
+    new_preset_edit: nwg::TextInput,
+    create_preset_btn: nwg::Button,
     effect_label: nwg::Label,
     effect_combo: nwg::ComboBox<String>,
     enabled_chk: nwg::CheckBox,
@@ -65,11 +86,16 @@ struct State {
     retry_at: Option<Instant>,
     meters: Arc<Meters>,
     bypass: Arc<AtomicBool>,
+    presets: Vec<Preset>,
 }
 
 pub struct App {
     c: Controls,
     s: RefCell<State>,
+    tray: RefCell<Option<Tray>>,
+    told_about_tray: Cell<bool>,
+    last_focus: Cell<usize>,
+    tip: RefCell<String>,
 }
 
 fn enable_mnemonic(label: &nwg::Label) {
@@ -96,13 +122,8 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
     nwg::Font::set_global_default(Some(font));
 
     let mut y = MARGIN;
-    let height = 14 * ROW + 170;
-    nwg::Window::builder()
-        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX | nwg::WindowFlags::VISIBLE)
-        .size((WIDTH, height))
-        .center(true)
-        .title("MicMaster - studio microphone processor")
-        .build(&mut c.window)?;
+    let height = 18 * ROW + 190;
+    nwg::Window::builder().flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX).size((WIDTH, height)).center(true).title(TITLE).build(&mut c.window)?;
     let w = &c.window;
 
     label(w, &mut c.input_label, "&Input device (microphone):", (MARGIN, y + 4), (LABEL_W, 24))?;
@@ -120,6 +141,24 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
         .position((MARGIN + 420, y + 3))
         .size((WIDTH - MARGIN * 2 - 420, 26))
         .build(&mut c.bypass_chk)?;
+    y += ROW + 14;
+
+    label(w, &mut c.preset_label, "&Preset:", (MARGIN, y + 4), (LABEL_W, 24))?;
+    nwg::ComboBox::builder().parent(w).position((FIELD_X, y)).size((FIELD_W, 300)).build(&mut c.preset_combo)?;
+    y += ROW;
+    nwg::Button::builder().parent(w).text("&Use preset").position((FIELD_X, y)).size((140, 30)).build(&mut c.use_preset_btn)?;
+    nwg::Button::builder().parent(w).text("Delete t&his preset").position((FIELD_X + 150, y)).size((180, 30)).build(&mut c.delete_preset_btn)?;
+    y += ROW + 4;
+    label(w, &mut c.new_preset_label, "Ne&w preset name (saves the current settings):", (MARGIN, y + 4), (LABEL_W, 24))?;
+    nwg::TextInput::builder()
+        .parent(w)
+        .flags(nwg::TextInputFlags::VISIBLE | nwg::TextInputFlags::TAB_STOP)
+        .position((FIELD_X, y))
+        .size((FIELD_W - 200, 28))
+        .build(&mut c.new_preset_edit)?;
+    nwg::Button::builder().parent(w).text("&Create preset").position((FIELD_X + FIELD_W - 190, y)).size((190, 28)).build(&mut c.create_preset_btn)?;
+    y += ROW + 4;
+    nwg::CheckBox::builder().parent(w).text("Start with Windows in the bac&kground").position((MARGIN, y)).size((WIDTH - MARGIN * 2, 26)).build(&mut c.startup_chk)?;
     y += ROW + 14;
 
     label(w, &mut c.effect_label, "&Effect:", (MARGIN, y + 4), (LABEL_W, 24))?;
@@ -208,8 +247,9 @@ fn cable_hint(outputs: &[DeviceRef]) -> Option<usize> {
 }
 
 impl App {
-    pub fn run(path: PathBuf) -> Result<(), nwg::NwgError> {
+    pub fn run(path: PathBuf, background: bool) -> Result<(), nwg::NwgError> {
         nwg::init()?;
+        let path = std::path::absolute(&path).unwrap_or(path);
         let c = build_controls()?;
         let saved_devices = matches!(Config::load(&path), Ok(Some(ref cfg)) if cfg.input_device.is_some() && cfg.output_device.is_some());
         let cfg = match Config::load(&path) {
@@ -235,31 +275,352 @@ impl App {
                 retry_at: None,
                 meters: Arc::new(Meters::new()),
                 bypass: Arc::new(AtomicBool::new(false)),
+                presets: Vec::new(),
             }),
+            tray: RefCell::new(None),
+            told_about_tray: Cell::new(false),
+            last_focus: Cell::new(0),
+            tip: RefCell::new(String::new()),
         });
         app.refresh_devices();
+        app.refresh_presets();
         app.fill_effects(0);
+        app.prepare_autostart();
         if saved_devices {
             app.start(false);
         }
         app.update_status(true);
-        app.c.input_combo.set_focus();
+        let tray_ready = app.create_tray();
 
         let handler_app = app.clone();
         let handler = nwg::full_bind_event_handler(&app.c.window.handle, move |evt, _data, handle| {
             handler_app.on_event(evt, handle);
         });
+        let raw = app.bind_tray_messages()?;
+        if !(background && saved_devices && tray_ready) {
+            app.show_window();
+        }
         nwg::dispatch_thread_events();
+        nwg::unbind_raw_event_handler(&raw)?;
         nwg::unbind_event_handler(&handler);
         app.s.borrow_mut().engine = None;
+        app.tray.borrow_mut().take();
         Ok(())
+    }
+
+    fn hwnd(&self) -> winapi::shared::windef::HWND {
+        self.c.window.handle.hwnd().unwrap_or(std::ptr::null_mut())
+    }
+
+    fn create_tray(&self) -> bool {
+        let mut tray = Tray::new(self.hwnd());
+        tray::set_window_icon(self.hwnd(), tray.icon());
+        let tip = self.tip_text();
+        let ok = tray.add(&tip);
+        *self.tip.borrow_mut() = tip;
+        *self.tray.borrow_mut() = Some(tray);
+        ok
+    }
+
+    fn tray_shown(&self) -> bool {
+        self.tray.borrow().as_ref().is_some_and(|t| t.is_shown())
+    }
+
+    fn bind_tray_messages(self: &Rc<Self>) -> Result<nwg::RawEventHandler, nwg::NwgError> {
+        use winapi::um::shellapi::{NIN_KEYSELECT, NIN_SELECT};
+        use winapi::um::winuser::WM_CONTEXTMENU;
+        let weak = Rc::downgrade(self);
+        let show_msg = tray::show_message_id();
+        let taskbar_msg = tray::taskbar_created_id();
+        nwg::bind_raw_event_handler(&self.c.window.handle, RAW_HANDLER_ID, move |_hwnd, msg, w, l| {
+            let app = weak.upgrade()?;
+            if msg == tray::TRAY_MESSAGE {
+                match (l as u32) & 0xffff {
+                    NIN_SELECT | NIN_KEYSELECT => app.show_window(),
+                    WM_CONTEXTMENU => app.tray_menu((w & 0xffff) as i16 as i32, ((w >> 16) & 0xffff) as i16 as i32),
+                    _ => {}
+                }
+                Some(0)
+            } else if msg == show_msg {
+                app.show_window();
+                Some(0)
+            } else {
+                if msg == taskbar_msg {
+                    let tip = app.tip_text();
+                    if let Some(t) = app.tray.borrow_mut().as_mut() {
+                        t.add(&tip);
+                    }
+                }
+                None
+            }
+        })
+    }
+
+    fn show_window(&self) {
+        use winapi::um::winuser::{IsIconic, IsWindow, SetFocus, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+        let hwnd = self.hwnd();
+        unsafe {
+            ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(hwnd);
+        }
+        let focus = self.last_focus.get() as winapi::shared::windef::HWND;
+        if !focus.is_null() && unsafe { IsWindow(focus) } != 0 {
+            unsafe { SetFocus(focus) };
+        } else {
+            self.c.input_combo.set_focus();
+        }
+        self.update_status(true);
+    }
+
+    fn hide_to_tray(&self) {
+        use winapi::um::winuser::GetFocus;
+        self.last_focus.set(unsafe { GetFocus() } as usize);
+        if !self.tray_shown() {
+            self.exit();
+            return;
+        }
+        if !self.told_about_tray.replace(true) {
+            if let Some(t) = self.tray.borrow().as_ref() {
+                t.notify("MicMaster is still running", "Open it from its icon in the notification area. Choose Exit in the icon's menu to quit.");
+            }
+        }
+    }
+
+    fn exit(&self) {
+        if let Some(t) = self.tray.borrow_mut().as_mut() {
+            t.remove();
+        }
+        nwg::stop_thread_dispatch();
+    }
+
+    fn tip_text(&self) -> String {
+        let s = self.s.borrow();
+        let state = match (&s.engine, s.want_running) {
+            _ if s.bypass.load(Ordering::Relaxed) && s.engine.is_some() => "bypass on",
+            (Some(_), _) => "processing",
+            (None, true) => "problem, retrying",
+            (None, false) => "stopped",
+        };
+        let preset = if s.cfg.preset.is_empty() { "custom settings" } else { s.cfg.preset.as_str() };
+        format!("MicMaster: {state}, {preset}")
+    }
+
+    fn update_tip(&self) {
+        let tip = self.tip_text();
+        if *self.tip.borrow() != tip {
+            if let Some(t) = self.tray.borrow().as_ref() {
+                t.set_tip(&tip);
+            }
+            *self.tip.borrow_mut() = tip;
+        }
+    }
+
+    fn tray_menu(&self, x: i32, y: i32) {
+        let (running, bypass, noise, current, names) = {
+            let s = self.s.borrow();
+            (
+                s.want_running,
+                s.bypass.load(Ordering::Relaxed),
+                s.cfg.noise_suppression.enabled || s.cfg.noise_reduction.enabled,
+                s.cfg.preset.clone(),
+                s.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+            )
+        };
+        let mut preset_entries: Vec<Entry> =
+            names.iter().enumerate().map(|(i, n)| Entry::check(MENU_PRESET_BASE + i as u32, &n.replace('&', "&&"), *n == current)).collect();
+        preset_entries.push(Entry::Separator);
+        preset_entries.push(Entry::item(MENU_MANAGE, "&Manage presets..."));
+        let entries = vec![
+            Entry::item(MENU_OPEN, "&Open MicMaster"),
+            Entry::Separator,
+            Entry::item(MENU_RUN, if running { "&Stop processing" } else { "&Start processing" }),
+            Entry::check(MENU_BYPASS, "&Bypass (send raw microphone)", bypass),
+            Entry::check(MENU_NOISE, "&Noise reduction", noise),
+            Entry::Submenu { text: "&Presets".to_string(), entries: preset_entries },
+            Entry::Separator,
+            Entry::check(MENU_STARTUP, "Start with &Windows", tray::autostart_enabled()),
+            Entry::Separator,
+            Entry::item(MENU_EXIT, "E&xit MicMaster"),
+        ];
+        let chosen = tray::popup(self.hwnd(), &entries, MENU_OPEN, x, y);
+        match chosen {
+            Some(MENU_OPEN) => self.show_window(),
+            Some(MENU_MANAGE) => {
+                self.show_window();
+                self.c.preset_combo.set_focus();
+            }
+            Some(MENU_EXIT) => self.exit(),
+            other => {
+                match other {
+                    Some(MENU_RUN) => self.toggle_running(),
+                    Some(MENU_BYPASS) => {
+                        self.c.bypass_chk.set_check_state(if bypass { nwg::CheckBoxState::Unchecked } else { nwg::CheckBoxState::Checked });
+                        self.toggle_bypass();
+                    }
+                    Some(MENU_NOISE) => self.set_noise_reduction(!noise),
+                    Some(MENU_STARTUP) => {
+                        let on = !tray::autostart_enabled();
+                        self.c.startup_chk.set_check_state(if on { nwg::CheckBoxState::Checked } else { nwg::CheckBoxState::Unchecked });
+                        self.toggle_autostart();
+                    }
+                    Some(id) if id >= MENU_PRESET_BASE => {
+                        if let Some(name) = names.get((id - MENU_PRESET_BASE) as usize) {
+                            self.apply_preset(name);
+                        }
+                    }
+                    _ => {}
+                }
+                self.update_tip();
+                if !self.c.window.visible() {
+                    if let Some(t) = self.tray.borrow().as_ref() {
+                        t.focus();
+                    }
+                }
+            }
+        }
+    }
+
+    fn set_noise_reduction(&self, on: bool) {
+        {
+            let mut s = self.s.borrow_mut();
+            s.cfg.noise_suppression.enabled = on;
+            s.cfg.noise_reduction.enabled = on;
+        }
+        self.fill_effects(self.current_section());
+        self.push_change(false);
+    }
+
+    fn preset_dir(&self) -> PathBuf {
+        presets::folder(&self.s.borrow().path)
+    }
+
+    fn refresh_presets(&self) {
+        let dir = self.preset_dir();
+        let list = presets::list(&dir);
+        let current = self.s.borrow().cfg.preset.clone();
+        let titles: Vec<String> = list.iter().map(|p| if p.builtin { p.name.clone() } else { format!("{} (your preset)", p.name) }).collect();
+        let selected = list.iter().position(|p| p.name == current).or(Some(0));
+        self.c.preset_combo.set_collection(titles);
+        self.c.preset_combo.set_selection(selected);
+        self.s.borrow_mut().presets = list;
+    }
+
+    fn selected_preset(&self) -> Option<(String, bool)> {
+        let i = self.c.preset_combo.selection()?;
+        self.s.borrow().presets.get(i).map(|p| (p.name.clone(), p.builtin))
+    }
+
+    fn apply_preset(&self, name: &str) {
+        let loaded = {
+            let s = self.s.borrow();
+            presets::load(&presets::folder(&s.path), name, &s.cfg)
+        };
+        match loaded {
+            Ok(cfg) => {
+                {
+                    let mut s = self.s.borrow_mut();
+                    s.sections = sections(&cfg);
+                    s.cfg = cfg;
+                }
+                self.refresh_presets();
+                self.fill_effects(self.current_section());
+                self.push_change(false);
+                self.update_status(true);
+            }
+            Err(e) => self.error(&format!("Could not load the preset: {e:#}")),
+        }
+    }
+
+    fn use_preset(&self) {
+        if let Some((name, _)) = self.selected_preset() {
+            self.apply_preset(&name);
+        }
+    }
+
+    fn delete_preset(&self) {
+        let Some((name, builtin)) = self.selected_preset() else {
+            return;
+        };
+        if builtin {
+            self.error("Built-in presets cannot be deleted. Only presets you created can be deleted.");
+            return;
+        }
+        let params = nwg::MessageParams {
+            title: "MicMaster",
+            content: &format!("Delete the preset \"{name}\"? This cannot be undone."),
+            buttons: nwg::MessageButtons::YesNo,
+            icons: nwg::MessageIcons::Question,
+        };
+        if nwg::modal_message(&self.c.window, &params) != nwg::MessageChoice::Yes {
+            return;
+        }
+        if let Err(e) = presets::delete(&self.preset_dir(), &name) {
+            self.error(&format!("Could not delete the preset: {e:#}"));
+            return;
+        }
+        {
+            let mut s = self.s.borrow_mut();
+            if s.cfg.preset == name {
+                s.cfg.preset.clear();
+            }
+        }
+        self.save();
+        self.refresh_presets();
+        self.update_tip();
+    }
+
+    fn create_preset(&self) {
+        let text = self.c.new_preset_edit.text();
+        let saved = {
+            let s = self.s.borrow();
+            presets::save(&presets::folder(&s.path), &text, &s.cfg)
+        };
+        match saved {
+            Ok(name) => {
+                self.s.borrow_mut().cfg.preset = name.clone();
+                self.save();
+                self.refresh_presets();
+                self.c.new_preset_edit.set_text("");
+                self.update_tip();
+                nwg::modal_info_message(
+                    &self.c.window,
+                    "MicMaster",
+                    &format!("The preset \"{name}\" was saved. It is now in the preset list and in the notification area menu."),
+                );
+                self.c.preset_combo.set_focus();
+            }
+            Err(e) => {
+                self.error(&format!("{e:#}"));
+                self.c.new_preset_edit.set_focus();
+            }
+        }
+    }
+
+    fn prepare_autostart(&self) {
+        let on = tray::autostart_enabled();
+        if on {
+            let path = self.s.borrow().path.clone();
+            if let Err(e) = tray::set_autostart(true, &path) {
+                self.error(&format!("Could not update the Windows startup entry: {e}"));
+            }
+        }
+        self.c.startup_chk.set_check_state(if on { nwg::CheckBoxState::Checked } else { nwg::CheckBoxState::Unchecked });
+    }
+
+    fn toggle_autostart(&self) {
+        let on = self.c.startup_chk.check_state() == nwg::CheckBoxState::Checked;
+        let path = self.s.borrow().path.clone();
+        if let Err(e) = tray::set_autostart(on, &path) {
+            self.c.startup_chk.set_check_state(if on { nwg::CheckBoxState::Unchecked } else { nwg::CheckBoxState::Checked });
+            self.error(&format!("Could not change the Windows startup setting: {e}"));
+        }
     }
 
     fn on_event(&self, evt: nwg::Event, handle: nwg::ControlHandle) {
         use nwg::Event as E;
         let c = &self.c;
         match evt {
-            E::OnWindowClose if handle == c.window.handle => nwg::stop_thread_dispatch(),
+            E::OnWindowClose if handle == c.window.handle => self.hide_to_tray(),
             E::OnTimerTick if handle == c.timer.handle => self.tick(),
             E::OnComboxBoxSelection if handle == c.input_combo.handle => self.device_chosen(true),
             E::OnComboxBoxSelection if handle == c.output_combo.handle => self.device_chosen(false),
@@ -268,6 +629,10 @@ impl App {
             E::OnButtonClick if handle == c.refresh_btn.handle => self.refresh_devices(),
             E::OnButtonClick if handle == c.start_btn.handle => self.toggle_running(),
             E::OnButtonClick if handle == c.bypass_chk.handle => self.toggle_bypass(),
+            E::OnButtonClick if handle == c.use_preset_btn.handle => self.use_preset(),
+            E::OnButtonClick if handle == c.delete_preset_btn.handle => self.delete_preset(),
+            E::OnButtonClick if handle == c.create_preset_btn.handle => self.create_preset(),
+            E::OnButtonClick if handle == c.startup_chk.handle => self.toggle_autostart(),
             E::OnButtonClick if handle == c.enabled_chk.handle => self.toggle_effect(),
             E::OnButtonClick if handle == c.apply_btn.handle => self.apply_value(),
             E::OnButtonClick if handle == c.value_chk.handle => self.apply_switch(),
@@ -275,7 +640,11 @@ impl App {
             E::OnButtonClick if handle == c.reset_effect_btn.handle => self.reset_effect(),
             E::OnButtonClick if handle == c.reset_all_btn.handle => self.reset_all(),
             E::OnKeyEnter if handle == c.window.handle => {
-                if c.value_edit.focus() {
+                if c.new_preset_edit.focus() {
+                    self.create_preset();
+                } else if c.preset_combo.focus() {
+                    self.use_preset();
+                } else if c.value_edit.focus() {
                     self.apply_value();
                 } else if c.settings_list.focus() {
                     self.focus_value();
@@ -419,11 +788,12 @@ impl App {
         if retry {
             self.start(false);
         }
+        self.update_tip();
         self.update_status(false);
     }
 
     fn update_status(&self, force: bool) {
-        if self.c.status_box.focus() && !force {
+        if (self.c.status_box.focus() || !self.c.window.visible()) && !force {
             return;
         }
         let s = self.s.borrow();
@@ -435,7 +805,8 @@ impl App {
             (None, false, _) => "Stopped. Press Start processing to begin.".to_string(),
         };
         let bypass = if s.bypass.load(Ordering::Relaxed) { " Bypass is on: the raw microphone is being sent." } else { "" };
-        let mut text = format!("{state}{bypass}");
+        let preset = if s.cfg.preset.is_empty() { "custom settings".to_string() } else { s.cfg.preset.clone() };
+        let mut text = format!("{state}{bypass}\r\nPreset: {preset}.");
         if s.engine.is_some() {
             text.push_str(&format!(
                 "\r\nInput level {:.0} dB, output level {:.0} dB.\r\nVoice detected: {} ({:.0} percent). Gate {}. Breath and mouth noise reducer {}. Background noise reduced by {:.1} dB. {}\r\n{}\r\nReductions: pop filter {:.1} dB, dynamic EQ {:.1} dB, peak compressor {:.1} dB, opto compressor {:.1} dB, multiband {:.1} dB, mastering multiband {:.1} dB, background noise guard {:.1} dB, limiter {:.1} dB. Leveler gain {:+.1} dB.\r\nBuffer {:.0} ms. Audio glitches since start: {}.",
@@ -701,11 +1072,17 @@ impl App {
         }
         {
             let mut s = self.s.borrow_mut();
-            let fresh = Config { input_device: s.cfg.input_device.clone(), output_device: s.cfg.output_device.clone(), ..Config::default() };
+            let fresh = Config {
+                input_device: s.cfg.input_device.clone(),
+                output_device: s.cfg.output_device.clone(),
+                preset: presets::DEFAULT_PRESET.to_string(),
+                ..Config::default()
+            };
             s.sections = sections(&fresh);
             s.cfg = fresh;
         }
         self.fill_effects(0);
+        self.refresh_presets();
         self.push_change(true);
     }
 }

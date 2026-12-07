@@ -4,6 +4,18 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-07
+
+### Added
+
+- MicMaster keeps running in the notification area when the window is closed. The icon opens the window with a click or Enter, and its menu opens with a right-click, the Applications key or Shift+F10.
+- Notification area menu with start and stop, bypass, noise reduction, presets, start with Windows and exit.
+- Six built-in presets and your own saved presets, in the window and in the notification area menu.
+- Start with Windows in the background option and the `--background` command line switch.
+- Only one copy runs at a time. Starting MicMaster again opens the running copy.
+- Microphone icon for the window and the notification area.
+- The status box shows the current preset.
+
 ## [1.2.0] - 2026-12-07
 
 First public release.
@@ -23,5 +35,6 @@ First public release.
 - Live status with levels, voice detection, gate state, detected tone and the reduction of every effect.
 - Settings that apply instantly and are saved automatically, with `--config` for separate profiles.
 
-[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/BarryAllen53/micmaster/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/BarryAllen53/micmaster/releases/tag/v1.2.0

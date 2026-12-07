@@ -6,6 +6,8 @@ mod dsp;
 mod gui;
 mod meters;
 mod params;
+mod presets;
+mod tray;
 
 use std::path::PathBuf;
 
@@ -24,7 +26,11 @@ fn config_path() -> PathBuf {
 }
 
 fn main() {
-    if let Err(e) = gui::App::run(config_path()) {
+    let Some(_instance) = tray::claim_single_instance(gui::WINDOW_CLASS, gui::TITLE) else {
+        return;
+    };
+    let background = std::env::args().any(|a| a == "--background");
+    if let Err(e) = gui::App::run(config_path(), background) {
         native_windows_gui::simple_message("MicMaster", &format!("Could not open the window: {e}"));
     }
 }

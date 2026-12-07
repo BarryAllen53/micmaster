@@ -6,7 +6,7 @@ Only the latest release receives security fixes.
 
 | Version | Supported |
 | --- | --- |
-| 1.2.x | Yes |
+| 1.3.x | Yes |
 | Older | No |
 
 ## Reporting a vulnerability
