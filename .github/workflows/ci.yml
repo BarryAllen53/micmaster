@@ -21,11 +21,11 @@ jobs:
     name: Format, lint and build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
@@ -43,7 +43,7 @@ jobs:
           & $iscc installer/micmaster.iss
           if ($LASTEXITCODE -ne 0) { throw "The installer could not be built" }
       - name: Upload build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: micmaster-windows-x64
           path: |

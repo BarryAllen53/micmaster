@@ -4,6 +4,11 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Security
+
+- Updated the audio buffer library, ringbuf, to 0.6 for RUSTSEC-2026-0293.
+- GitHub Actions are pinned to exact commits and the release workflow has write access only in its publishing job.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added
