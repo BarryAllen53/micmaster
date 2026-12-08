@@ -380,7 +380,7 @@ pub struct UpdateSlot {
     channels: usize,
     pending: Option<(FrontSettings, Box<Chain>, Box<Rack>)>,
     retired: Vec<Chain>,
-    retired_racks: Vec<Box<Rack>>,
+    retired_racks: Vec<Rack>,
 }
 
 pub type SharedUpdates = Arc<Mutex<UpdateSlot>>;
@@ -468,7 +468,7 @@ impl Processor {
         }
         if let Some(done) = self.rack_finished.take() {
             if slot.retired_racks.len() < slot.retired_racks.capacity() {
-                slot.retired_racks.push(done);
+                slot.retired_racks.push(*done);
             } else {
                 self.rack_finished = Some(done);
             }

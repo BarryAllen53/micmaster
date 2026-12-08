@@ -216,9 +216,7 @@ fn soften(x: f32) -> f32 {
     }
 }
 
-pub struct Rack {
-    in_ch: usize,
-    out_ch: usize,
+struct Lane {
     autotune: Option<Shifter>,
     pitch: Option<Shifter>,
     robot: Option<Robot>,
@@ -226,67 +224,32 @@ pub struct Rack {
     bass: Option<Bass>,
     telephone: Option<Telephone>,
     extras: Extras,
-    spatial: Option<Spatial>,
-    chorus: Option<Chorus>,
-    wides: Wides,
-    echo: Option<Echo>,
-    reverbs: Vec<(usize, f32, Reverb)>,
-    duck: f32,
-    follower: f32,
-    follow_attack: f32,
-    follow_release: f32,
-    inserts: bool,
-    active: bool,
 }
 
-impl Rack {
-    pub fn new(cfg: &FxCfg, fs: f32, in_ch: usize) -> Self {
-        let autotune = cfg.autotune.enabled.then(|| Shifter::autotune(fs, &cfg.autotune));
-        let pitch = cfg.pitch.enabled.then(|| Shifter::voice(fs, cfg.pitch.semitones, cfg.pitch.formant));
-        let robot = cfg.robot.enabled.then(|| Robot::new(fs, &cfg.robot));
-        let vocoder = cfg.vocoder.enabled.then(|| Vocoder::new(fs, &cfg.vocoder));
-        let bass = cfg.bass.enabled.then(|| Bass::new(fs, &cfg.bass));
-        let telephone = cfg.telephone.enabled.then(|| Telephone::new(fs, &cfg.telephone));
-        let extras = extras(cfg, fs);
-        let spatial = cfg.spatial.enabled.then(|| Spatial::new(fs, &cfg.spatial));
-        let chorus = cfg.chorus.enabled.then(|| Chorus::new(fs, &cfg.chorus));
-        let wides = wides(cfg, fs);
-        let echo = cfg.echo.enabled.then(|| Echo::new(fs, &cfg.echo));
-        let reverbs: Vec<(usize, f32, Reverb)> = cfg.reverbs_enabled().map(|(i, r)| (i, r.mix.clamp(0.0, 1.0), Reverb::new(fs, r))).collect();
-        let inserts = autotune.is_some()
-            || pitch.is_some()
-            || robot.is_some()
-            || vocoder.is_some()
-            || bass.is_some()
-            || telephone.is_some()
-            || !extras.is_empty()
-            || spatial.is_some();
-        let active = inserts || chorus.is_some() || !wides.is_empty() || echo.is_some() || !reverbs.is_empty();
+impl Lane {
+    fn new(cfg: &FxCfg, fs: f32) -> Self {
         Self {
-            in_ch,
-            out_ch: in_ch.max(2),
-            autotune,
-            pitch,
-            robot,
-            vocoder,
-            bass,
-            telephone,
-            extras,
-            spatial,
-            chorus,
-            wides,
-            echo,
-            reverbs,
-            duck: cfg.duck.clamp(0.0, 1.0),
-            follower: 0.0,
-            follow_attack: 1.0 - (-1.0 / (DUCK_ATTACK_MS * 0.001 * fs)).exp(),
-            follow_release: 1.0 - (-1.0 / (DUCK_RELEASE_MS * 0.001 * fs)).exp(),
-            inserts,
-            active,
+            autotune: cfg.autotune.enabled.then(|| Shifter::autotune(fs, &cfg.autotune)),
+            pitch: cfg.pitch.enabled.then(|| Shifter::voice(fs, cfg.pitch.semitones, cfg.pitch.formant)),
+            robot: cfg.robot.enabled.then(|| Robot::new(fs, &cfg.robot)),
+            vocoder: cfg.vocoder.enabled.then(|| Vocoder::new(fs, &cfg.vocoder)),
+            bass: cfg.bass.enabled.then(|| Bass::new(fs, &cfg.bass)),
+            telephone: cfg.telephone.enabled.then(|| Telephone::new(fs, &cfg.telephone)),
+            extras: extras(cfg, fs),
         }
     }
 
-    pub fn adopt(&mut self, old: &Rack) {
+    fn is_empty(&self) -> bool {
+        self.autotune.is_none()
+            && self.pitch.is_none()
+            && self.robot.is_none()
+            && self.vocoder.is_none()
+            && self.bass.is_none()
+            && self.telephone.is_none()
+            && self.extras.is_empty()
+    }
+
+    fn adopt(&mut self, old: &Lane) {
         if let (Some(a), Some(b)) = (&mut self.autotune, &old.autotune) {
             a.adopt(b);
         }
@@ -309,6 +272,88 @@ impl Rack {
             if let Some((_, o)) = old.extras.iter().find(|(j, _)| j == id) {
                 e.adopt_any(o.as_any());
             }
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, mut m: f32) -> f32 {
+        if let Some(s) = &mut self.autotune {
+            m = s.process(m);
+        }
+        if let Some(s) = &mut self.pitch {
+            m = s.process(m);
+        }
+        if let Some(s) = &mut self.robot {
+            m = s.process(m);
+        }
+        if let Some(s) = &mut self.vocoder {
+            m = s.process(m);
+        }
+        if let Some(s) = &mut self.bass {
+            m = s.process(m);
+        }
+        if let Some(s) = &mut self.telephone {
+            m = s.process(m);
+        }
+        for (_, e) in self.extras.iter_mut() {
+            m = e.run(m);
+        }
+        m
+    }
+}
+
+pub struct Rack {
+    in_ch: usize,
+    out_ch: usize,
+    lanes: Vec<Lane>,
+    spatial: Option<Spatial>,
+    chorus: Option<Chorus>,
+    wides: Wides,
+    echo: Option<Echo>,
+    reverbs: Vec<(usize, f32, Reverb)>,
+    duck: f32,
+    follower: f32,
+    follow_attack: f32,
+    follow_release: f32,
+    inserts: bool,
+    active: bool,
+}
+
+impl Rack {
+    pub fn new(cfg: &FxCfg, fs: f32, in_ch: usize) -> Self {
+        let spatial = cfg.spatial.enabled.then(|| Spatial::new(fs, &cfg.spatial));
+        let chorus = cfg.chorus.enabled.then(|| Chorus::new(fs, &cfg.chorus));
+        let wides = wides(cfg, fs);
+        let echo = cfg.echo.enabled.then(|| Echo::new(fs, &cfg.echo));
+        let reverbs: Vec<(usize, f32, Reverb)> = cfg.reverbs_enabled().map(|(i, r)| (i, r.mix.clamp(0.0, 1.0), Reverb::new(fs, r))).collect();
+        let lane_count = if spatial.is_some() || in_ch < 2 { 1 } else { 2 };
+        let mut lanes: Vec<Lane> = (0..lane_count).map(|_| Lane::new(cfg, fs)).collect();
+        if lanes[0].is_empty() {
+            lanes.clear();
+        }
+        let inserts = !lanes.is_empty() || spatial.is_some();
+        let active = inserts || chorus.is_some() || !wides.is_empty() || echo.is_some() || !reverbs.is_empty();
+        Self {
+            in_ch,
+            out_ch: in_ch.max(2),
+            lanes,
+            spatial,
+            chorus,
+            wides,
+            echo,
+            reverbs,
+            duck: cfg.duck.clamp(0.0, 1.0),
+            follower: 0.0,
+            follow_attack: 1.0 - (-1.0 / (DUCK_ATTACK_MS * 0.001 * fs)).exp(),
+            follow_release: 1.0 - (-1.0 / (DUCK_RELEASE_MS * 0.001 * fs)).exp(),
+            inserts,
+            active,
+        }
+    }
+
+    pub fn adopt(&mut self, old: &Rack) {
+        for (a, b) in self.lanes.iter_mut().zip(old.lanes.iter()) {
+            a.adopt(b);
         }
         if let (Some(a), Some(b)) = (&mut self.spatial, &old.spatial) {
             a.adopt(b);
@@ -333,7 +378,7 @@ impl Rack {
     }
 
     pub fn tune(&self) -> Option<(f32, f32)> {
-        self.autotune.as_ref().map(|a| a.readout())
+        self.lanes.first().and_then(|l| l.autotune.as_ref()).map(|a| a.readout())
     }
 
     pub fn process(&mut self, input: &[f32], out: &mut [f32]) {
@@ -354,36 +399,22 @@ impl Rack {
             let rate = if level > self.follower { self.follow_attack } else { self.follow_release };
             self.follower += rate * (level - self.follower);
             let ducked = 1.0 - self.duck * (self.follower / DUCK_FULL_LEVEL).min(1.0);
-            if self.inserts {
+            let right_in = if n > 1 { frame[1] } else { frame[0] };
+            if let Some(spatial) = &mut self.spatial {
                 let mut m = frame.iter().sum::<f32>() / n as f32;
-                if let Some(s) = &mut self.autotune {
-                    m = s.process(m);
+                if let Some(lane) = self.lanes.first_mut() {
+                    m = lane.process(m);
                 }
-                if let Some(s) = &mut self.pitch {
-                    m = s.process(m);
-                }
-                if let Some(s) = &mut self.robot {
-                    m = s.process(m);
-                }
-                if let Some(s) = &mut self.vocoder {
-                    m = s.process(m);
-                }
-                if let Some(s) = &mut self.bass {
-                    m = s.process(m);
-                }
-                if let Some(s) = &mut self.telephone {
-                    m = s.process(m);
-                }
-                for (_, e) in self.extras.iter_mut() {
-                    m = e.run(m);
-                }
-                (l, r) = match &mut self.spatial {
-                    Some(s) => s.process(m),
-                    None => (m, m),
-                };
+                (l, r) = spatial.process(m);
+            } else if self.lanes.len() > 1 {
+                l = self.lanes[0].process(frame[0]);
+                r = self.lanes[1].process(right_in);
+            } else if let Some(lane) = self.lanes.first_mut() {
+                l = lane.process(frame[0]);
+                r = l;
             } else {
                 l = frame[0];
-                r = if n > 1 { frame[1] } else { frame[0] };
+                r = right_in;
             }
             if let Some(c) = &mut self.chorus {
                 (l, r) = c.process(l, r);

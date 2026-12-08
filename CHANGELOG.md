@@ -4,6 +4,12 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-08
+
+### Fixed
+
+- A stereo microphone was heard as mono as soon as any FX was on. Every effect now runs on each channel separately and keeps the stereo image. Only the 8D effect makes the signal mono, and turning it off brings the stereo image back.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added
@@ -104,7 +110,8 @@ First public release.
 - Live status with levels, voice detection, gate state, detected tone and the reduction of every effect.
 - Settings that apply instantly and are saved automatically, with `--config` for separate profiles.
 
-[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/BarryAllen53/micmaster/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/BarryAllen53/micmaster/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/BarryAllen53/micmaster/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/BarryAllen53/micmaster/compare/v1.3.0...v1.4.0

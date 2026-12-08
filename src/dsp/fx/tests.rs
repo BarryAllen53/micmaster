@@ -681,3 +681,42 @@ fn settings_change_keeps_effect_state_running() {
         assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
     }
 }
+
+fn render_stereo(cfg: &FxCfg, left: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let mut rack = Rack::new(cfg, FS, 2);
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    let mut out = vec![0.0; 960];
+    for block in left.chunks_exact(480) {
+        let input: Vec<f32> = block.iter().flat_map(|&v| [v, 0.0]).collect();
+        rack.process(&input, &mut out);
+        for f in out.chunks_exact(2) {
+            l.push(f[0]);
+            r.push(f[1]);
+        }
+    }
+    (l, r)
+}
+
+#[test]
+fn inserts_keep_a_stereo_input_stereo() {
+    let input = voiced(180.0, 1.0);
+    let cfg = only(|c| {
+        c.pitch.enabled = true;
+        c.pitch.semitones = 3.0;
+        c.bass.enabled = true;
+        c.tremolo.enabled = true;
+    });
+    let (l, r) = render_stereo(&cfg, &input);
+    let skip = 24000;
+    assert!(rms(&l[skip..]) > 0.02, "left lost");
+    assert!(rms(&r[skip..]) < 0.001, "right got leakage {}", rms(&r[skip..]));
+}
+
+#[test]
+fn only_the_8d_effect_folds_stereo_to_mono() {
+    let input = voiced(180.0, 1.0);
+    let cfg = only(|c| c.spatial.enabled = true);
+    let (l, r) = render_stereo(&cfg, &input);
+    let skip = 24000;
+    assert!(rms(&l[skip..]) > 0.01 && rms(&r[skip..]) > 0.01);
+}
