@@ -349,24 +349,36 @@ fn percent(name: &str, get: fn(&Config) -> f32, set: fn(&mut Config, f32)) -> Pa
     Param::number(name, 0.0, 100.0, "percent", 0, Box::new(move |c| get(c) * 100.0), Box::new(move |c, v| set(c, v / 100.0)))
 }
 
-const AUTOTUNE_STYLES: &[&str] = &["Custom (your own settings)", "Natural (transparent, keeps expression)", "Pop (tight and polished)", "Hard (instant, robotic effect)"];
-const AUTOTUNE_PRESETS: [(f32, f32, f32); 3] = [(120.0, 0.6, 20.0), (35.0, 0.25, 5.0), (0.0, 0.0, 0.0)];
+const AUTOTUNE_STYLES: &[&str] = &[
+    "Custom (your own settings)",
+    "Natural (transparent, keeps expression)",
+    "Pop (tight and polished)",
+    "Hard (instant, robotic effect)",
+    "Singing with ornaments (keeps slides and vibrato, for makam and arabesque)",
+];
+const AUTOTUNE_PRESETS: [(f32, f32, f32, f32, f32); 4] =
+    [(120.0, 0.6, 20.0, 1.0, 1.0), (35.0, 0.25, 5.0, 0.8, 1.0), (0.0, 0.0, 0.0, 0.5, 1.0), (90.0, 0.8, 30.0, 1.0, 0.8)];
 const VOICE_TYPES: &[&str] = &["Automatic (wide range)", "Low voice (bass, baritone)", "Medium voice (tenor, alto)", "High voice (soprano, lowest delay)"];
 
 fn autotune_style(c: &Config) -> f32 {
     let a = &c.fx.autotune;
     AUTOTUNE_PRESETS
         .iter()
-        .position(|&(retune, humanize, tolerance)| {
-            a.strength == 1.0 && (a.retune_ms - retune).abs() < 0.5 && (a.humanize - humanize).abs() < 0.005 && (a.tolerance_cents - tolerance).abs() < 0.5
+        .position(|&(retune, humanize, tolerance, glide, strength)| {
+            (a.strength - strength).abs() < 0.005
+                && (a.retune_ms - retune).abs() < 0.5
+                && (a.humanize - humanize).abs() < 0.005
+                && (a.tolerance_cents - tolerance).abs() < 0.5
+                && (a.glide_keep - glide).abs() < 0.005
         })
         .map_or(0.0, |i| i as f32 + 1.0)
 }
 
 fn set_autotune_style(c: &mut Config, v: f32) {
-    if let Some(&(retune, humanize, tolerance)) = (v.round() as usize).checked_sub(1).and_then(|i| AUTOTUNE_PRESETS.get(i)) {
+    if let Some(&(retune, humanize, tolerance, glide, strength)) = (v.round() as usize).checked_sub(1).and_then(|i| AUTOTUNE_PRESETS.get(i)) {
         let a = &mut c.fx.autotune;
-        a.strength = 1.0;
+        a.strength = strength;
+        a.glide_keep = glide;
         a.retune_ms = retune;
         a.humanize = humanize;
         a.tolerance_cents = tolerance;
@@ -391,11 +403,13 @@ fn note_flag(i: usize) -> Param {
 
 fn autotune_params() -> Vec<Param> {
     let mut out = vec![
-        Param::choice("Style (sets retune speed, humanize and natural zone)", AUTOTUNE_STYLES, Box::new(autotune_style), Box::new(set_autotune_style)),
+        Param::choice("Style (sets correction, retune speed, humanize, natural zone and slide protection)", AUTOTUNE_STYLES, Box::new(autotune_style), Box::new(set_autotune_style)),
         Param::choice("Voice type (a higher voice means less delay)", VOICE_TYPES, Box::new(|c| c.fx.autotune.voice as f32), Box::new(|c, v| c.fx.autotune.voice = v.round() as u8)),
-        Param::choice("Key", NOTES, Box::new(|c| c.fx.autotune.key as f32), Box::new(|c, v| c.fx.autotune.key = v.round() as u8)),
+        Param::choice("Key (the tonic or karar note of the scale)", NOTES, Box::new(|c| c.fx.autotune.key as f32), Box::new(|c, v| c.fx.autotune.key = v.round() as u8)),
         Param::choice("Scale", SCALE_NAMES, Box::new(|c| c.fx.autotune.scale as f32), Box::new(|c, v| c.fx.autotune.scale = v.round() as u8)),
+        num!("Fine tune of the key", -50.0, 50.0, "cents", 0, |c| c.fx.autotune.tonic_cents),
         percent("Correction amount", |c| c.fx.autotune.strength, |c, v| c.fx.autotune.strength = v),
+        percent("Slide protection (leaves slides, glides and ornaments alone)", |c| c.fx.autotune.glide_keep, |c, v| c.fx.autotune.glide_keep = v),
         num!("Retune speed (0 is instant and robotic, higher is more natural)", 0.0, 1000.0, "ms", 0, |c| c.fx.autotune.retune_ms),
         percent("Humanize (how much of your natural vibrato and drift is kept)", |c| c.fx.autotune.humanize, |c, v| c.fx.autotune.humanize = v),
         num!("Natural zone (pitch this close to a note is corrected only a little)", 0.0, 100.0, "cents", 0, |c| c.fx.autotune.tolerance_cents),

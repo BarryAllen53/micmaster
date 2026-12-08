@@ -378,6 +378,8 @@ pub struct AutotuneCfg {
     pub vibrato_cents: f32,
     pub formant: f32,
     pub custom_notes: u16,
+    pub tonic_cents: f32,
+    pub glide_keep: f32,
 }
 
 impl Default for AutotuneCfg {
@@ -397,6 +399,8 @@ impl Default for AutotuneCfg {
             vibrato_cents: 0.0,
             formant: 0.0,
             custom_notes: 0b1010_1011_0101,
+            tonic_cents: 0.0,
+            glide_keep: 0.8,
         }
     }
 }

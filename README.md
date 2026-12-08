@@ -62,6 +62,8 @@ The first group works on the microphone mixed to mono. When no effect from the f
 
 - **Autotune** corrects the pitch you sing to the nearest note of the chosen key and scale, or of the notes you allow yourself in the custom scale. Pick a **Style** to start: Natural keeps your expression, Pop is tight and polished, Hard is the instant robotic effect. Then fine-tune:
   - *Retune speed* is how fast the pitch moves to the note, *correction amount* how far, and *humanize* how much of your own vibrato and drift is kept.
+  - *Slide protection* leaves slides, glides and ornaments alone while your pitch is moving, and corrects the note when you land on it. Without it every nağme is pulled into steps of whole notes. It is on in every style; the style *Singing with ornaments* suits makam and arabesque singing.
+  - *Scale* includes the Turkish makams Rast, Uşşak and Hüseyni, Hicaz, Hicazkar, Buselik, Kürdi and Çargah, built from the 53 comma intervals of the Arel-Ezgi-Uzdilek theory, so notes such as segâh keep their own pitch. Choose the karar note as *Key* and move it with *Fine tune of the key* if your instrument is tuned differently. Quarter tones and a free 53 comma grid are there for other music. The comma values are the textbook ones; trust your own ear if your tradition tunes a note differently.
   - *Natural zone* corrects pitch that is already close to a note only a little, so held notes stay alive.
   - *Added vibrato* puts a vibrato on held notes, *formant shift* makes the voice sound smaller or bigger without changing the pitch, and *tuning of A* follows a track tuned to 432 Hz or another reference.
   - *Voice type* matters for delay: a high voice needs about 17 ms, a medium voice 29 ms and the automatic wide range 37 ms.

@@ -13,7 +13,31 @@ pub const SCALE_NAMES: &[&str] = &[
     "Mixolydian",
     "Whole tone",
     "Custom (the notes you allow)",
+    "Rast (Turkish makam)",
+    "Ussak and Huseyni (Turkish makam)",
+    "Hicaz (Turkish makam)",
+    "Hicazkar (Turkish makam)",
+    "Buselik (Turkish makam, like natural minor)",
+    "Kurdi (Turkish makam)",
+    "Cargah (Turkish makam, like major)",
+    "Quarter tones (24 per octave)",
+    "Commas (53 per octave, almost free)",
 ];
+
+const MAKAMS: [&[u8]; 7] = [
+    &[9, 8, 5, 9, 9, 8, 5],
+    &[8, 5, 9, 9, 4, 9, 9],
+    &[5, 12, 5, 9, 4, 9, 9],
+    &[4, 14, 4, 9, 4, 14, 4],
+    &[9, 4, 9, 9, 4, 9, 9],
+    &[4, 9, 9, 9, 4, 9, 9],
+    &[9, 9, 4, 9, 9, 9, 4],
+];
+const COMMAS: f32 = 53.0;
+const MAX_GRID: usize = 54;
+const FIRST_MAKAM: usize = 11;
+const QUARTER_TONES: usize = 18;
+const ALL_COMMAS: usize = 19;
 
 pub const CUSTOM_SCALE: usize = 10;
 pub const VOICE_RANGES: [(f32, f32); 4] = [(70.0, 900.0), (65.0, 400.0), (90.0, 750.0), (160.0, 1100.0)];
@@ -48,6 +72,10 @@ const CONTINUITY_MARGIN: f32 = 0.08;
 const UNVOICED_HALF_SECONDS: f32 = 0.006;
 const MAX_TAPS: usize = 768;
 const MAX_REACH: usize = 1536;
+const TRACE: usize = 24;
+const TRACE_STEP: f32 = 0.008;
+const GLIDE_FROM: f32 = 2.0;
+const GLIDE_TO: f32 = 6.0;
 const HISTORY: usize = 1024;
 const FULL_HISTORY: usize = 8192;
 
@@ -252,12 +280,16 @@ impl Yin {
 
 pub struct Tuner {
     quantize: bool,
-    allowed: [bool; 12],
+    grid: [f32; MAX_GRID],
+    grid_len: usize,
+    tonic: f32,
+    hysteresis: f32,
     reference: f32,
     strength: f32,
     retune_s: f32,
     humanize: f32,
     tolerance: f32,
+    glide_keep: f32,
     transpose: f32,
     vibrato_rate: f32,
     vibrato_depth: f32,
@@ -268,34 +300,73 @@ pub struct Tuner {
     note: f32,
     has_note: bool,
     applied: f32,
+    trace: [f32; TRACE],
+    trace_len: usize,
+    trace_clock: f32,
     pub detected: f32,
     pub target: f32,
 }
 
-impl Tuner {
-    pub fn autotune(c: &AutotuneCfg) -> Self {
-        let mut allowed = [false; 12];
-        let scale = c.scale as usize;
-        if scale == CUSTOM_SCALE {
-            for (i, a) in allowed.iter_mut().enumerate() {
-                *a = c.custom_notes >> i & 1 == 1;
-            }
-        } else {
-            for step in SCALE_STEPS[scale.min(SCALE_STEPS.len() - 1)] {
-                allowed[(c.key as usize % 12 + *step as usize) % 12] = true;
+fn fill_grid(c: &AutotuneCfg, grid: &mut [f32; MAX_GRID]) -> (usize, f32) {
+    let scale = c.scale as usize;
+    let mut v: Vec<f32> = Vec::with_capacity(MAX_GRID);
+    let mut tonic = c.key as f32 % 12.0;
+    if scale == CUSTOM_SCALE {
+        tonic = 0.0;
+        for i in 0..12 {
+            if c.custom_notes >> i & 1 == 1 {
+                v.push(i as f32 * 100.0);
             }
         }
-        if !allowed.contains(&true) {
-            allowed = [true; 12];
+    } else if scale == QUARTER_TONES {
+        (0..24).for_each(|i| v.push(i as f32 * 50.0));
+    } else if scale == ALL_COMMAS {
+        (0..53).for_each(|i| v.push(i as f32 * 1200.0 / COMMAS));
+    } else if scale >= FIRST_MAKAM && scale < FIRST_MAKAM + MAKAMS.len() {
+        let mut commas = 0u32;
+        for step in MAKAMS[scale - FIRST_MAKAM] {
+            v.push(commas as f32 * 1200.0 / COMMAS);
+            commas += *step as u32;
+        }
+    } else {
+        for step in SCALE_STEPS[scale.min(SCALE_STEPS.len() - 1)] {
+            v.push(*step as f32 * 100.0);
+        }
+    }
+    if v.is_empty() {
+        (0..12).for_each(|i| v.push(i as f32 * 100.0));
+    }
+    v.truncate(MAX_GRID);
+    grid[..v.len()].copy_from_slice(&v);
+    (v.len(), tonic + c.tonic_cents.clamp(-50.0, 50.0) * 0.01)
+}
+
+fn smooth(x: f32, lo: f32, hi: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Tuner {
+    pub fn autotune(c: &AutotuneCfg) -> Self {
+        let mut grid = [0.0; MAX_GRID];
+        let (grid_len, tonic) = fill_grid(c, &mut grid);
+        let mut gap = 1200.0f32;
+        for i in 0..grid_len {
+            let next = if i + 1 < grid_len { grid[i + 1] } else { grid[0] + 1200.0 };
+            gap = gap.min(next - grid[i]);
         }
         Self {
             quantize: true,
-            allowed,
+            grid,
+            grid_len,
+            tonic,
+            hysteresis: (gap * 0.0035).min(0.2),
             reference: c.reference_hz.clamp(400.0, 480.0),
             strength: c.strength.clamp(0.0, 1.0),
             retune_s: c.retune_ms.max(0.0) * 0.001,
             humanize: c.humanize.clamp(0.0, 1.0),
             tolerance: c.tolerance_cents.clamp(0.0, 100.0) * 0.01,
+            glide_keep: c.glide_keep.clamp(0.0, 1.0),
             transpose: c.transpose,
             vibrato_rate: c.vibrato_rate_hz.clamp(0.5, 10.0),
             vibrato_depth: c.vibrato_cents.clamp(0.0, 100.0) * 0.01,
@@ -306,6 +377,9 @@ impl Tuner {
             note: 0.0,
             has_note: false,
             applied: 0.0,
+            trace: [0.0; TRACE],
+            trace_len: 0,
+            trace_clock: 0.0,
             detected: 0.0,
             target: 0.0,
         }
@@ -325,15 +399,48 @@ impl Tuner {
         self.target = old.target;
         self.vibrato_phase = old.vibrato_phase;
         self.held = old.held;
+        self.trace = old.trace;
+        self.trace_len = old.trace_len;
+        self.trace_clock = old.trace_clock;
     }
 
-    fn nearest(&self, m: f32) -> f32 {
-        let base = m.round() as i32;
-        (base - 6..=base + 6)
-            .filter(|n| self.allowed[n.rem_euclid(12) as usize])
-            .map(|n| n as f32)
-            .fold((f32::MAX, m.round()), |best, n| if (n - m).abs() < best.0 { ((n - m).abs(), n) } else { best })
-            .1
+    pub(super) fn nearest(&self, m: f32) -> f32 {
+        let rel = m - self.tonic;
+        let octave = (rel / 12.0).floor();
+        let pos = (rel - octave * 12.0) * 100.0;
+        let grid = &self.grid[..self.grid_len];
+        let mut best = (f32::MAX, 0.0);
+        for g in grid.iter().copied().chain([grid[0] + 1200.0, grid[self.grid_len - 1] - 1200.0]) {
+            if (pos - g).abs() < best.0 {
+                best = ((pos - g).abs(), g);
+            }
+        }
+        self.tonic + octave * 12.0 + best.1 * 0.01
+    }
+
+    fn motion(&mut self, m: f32, dt: f32) -> f32 {
+        self.trace_clock += dt;
+        if self.trace_clock >= TRACE_STEP {
+            self.trace_clock -= TRACE_STEP;
+            if self.trace_len == TRACE {
+                self.trace.copy_within(1.., 0);
+                self.trace_len -= 1;
+            }
+            self.trace[self.trace_len] = m;
+            self.trace_len += 1;
+        }
+        if self.trace_len < TRACE / 2 {
+            return 0.0;
+        }
+        let n = self.trace_len as f32;
+        let mean_i = (n - 1.0) * 0.5;
+        let mean_m = self.trace[..self.trace_len].iter().sum::<f32>() / n;
+        let (mut num, mut den) = (0.0, 0.0);
+        for (i, v) in self.trace[..self.trace_len].iter().enumerate() {
+            num += (i as f32 - mean_i) * (v - mean_m);
+            den += (i as f32 - mean_i) * (i as f32 - mean_i);
+        }
+        (num / den / TRACE_STEP).abs()
     }
 
     fn ratio(&mut self, f0: f32, voiced: bool, dt: f32) -> f32 {
@@ -346,19 +453,21 @@ impl Tuner {
             self.detected = 0.0;
             self.target = 0.0;
             self.held = 0.0;
+            self.trace_len = 0;
             self.applied += (0.0 - self.applied) * 0.5;
             return 2f32.powf((self.applied + self.transpose) / 12.0);
         }
         let m = 69.0 + 12.0 * (f0 / self.reference).log2();
-        if self.has_center && (m - self.center).abs() < 1.5 {
-            self.center += (m - self.center) * (1.0 - (-dt / 0.12).exp());
-        } else {
+        let sliding = smooth(self.motion(m, dt), GLIDE_FROM, GLIDE_TO) * self.glide_keep;
+        if sliding > 0.5 || !self.has_center || (m - self.center).abs() >= 1.5 {
             self.center = m;
             self.has_center = true;
             self.has_note = false;
+        } else {
+            self.center += (m - self.center) * (1.0 - (-dt / 0.12).exp());
         }
         let candidate = self.nearest(self.center);
-        if !self.has_note || (self.center - candidate).abs() + 0.2 < (self.center - self.note).abs() {
+        if !self.has_note || (self.center - candidate).abs() + self.hysteresis < (self.center - self.note).abs() {
             if !self.has_note || candidate != self.note {
                 self.held = 0.0;
             }
@@ -379,8 +488,9 @@ impl Tuner {
         } else {
             miss
         };
-        let wanted = eased * self.strength;
-        let alpha = if self.retune_s <= 0.0 { 1.0 } else { 1.0 - (-dt / self.retune_s).exp() };
+        let wanted = eased * self.strength * (1.0 - sliding);
+        let speed = if self.retune_s <= 0.0 { 1.0 } else { 1.0 - (-dt / self.retune_s).exp() };
+        let alpha = speed.max(sliding * 0.5);
         self.applied += (wanted - self.applied) * alpha;
         self.detected = m;
         self.target = self.note;

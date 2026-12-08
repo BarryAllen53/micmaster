@@ -1,3 +1,4 @@
+use super::psola::Tuner;
 use super::*;
 use crate::config::{AutotuneCfg, FxCfg, ReverbCfg, SpatialCfg, VocoderCfg};
 
@@ -376,4 +377,83 @@ fn custom_scale_and_concert_pitch_are_used() {
     let e_near = 432.0 * 2f32.powf((64.0 - 69.0) / 12.0);
     println!("only E allowed at A=432: 300 Hz -> {f:.2} Hz (E4 is {e_near:.2})");
     assert!(cents(f, e_near).abs() < 8.0);
+}
+
+fn path_voice(points: &[(f32, f32)]) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut phase = 0.0f32;
+    for pair in points.windows(2) {
+        let ((f0, _), (f1, seconds)) = (pair[0], pair[1]);
+        let n = (seconds * FS) as usize;
+        for i in 0..n {
+            let f = f0 * (f1 / f0).powf(i as f32 / n as f32);
+            phase += std::f32::consts::TAU * f / FS;
+            out.push((1..=16).map(|h| (phase * h as f32).sin() / h as f32).sum::<f32>() * 0.25);
+        }
+    }
+    out
+}
+
+fn slide_error(keep: f32) -> f32 {
+    let input = path_voice(&[(220.0, 0.0), (220.0, 0.7), (277.18, 0.3), (277.18, 0.7)]);
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, glide_keep: keep, ..AutotuneCfg::default() };
+    let mut sh = Shifter::autotune(FS, &cfg);
+    let lag = sh.latency();
+    let out: Vec<f32> = input.iter().map(|x| sh.process(*x)).collect();
+    let (mut total, mut count) = (0.0, 0);
+    let start = (0.78 * FS) as usize;
+    let end = (0.92 * FS) as usize;
+    let mut at = start;
+    while at + 1920 <= end {
+        let heard = pitch_of(&out[at + lag..at + lag + 1920]);
+        let sung = pitch_of(&input[at..at + 1920]);
+        total += cents(heard, sung).abs();
+        count += 1;
+        at += 960;
+    }
+    total / count as f32
+}
+
+#[test]
+fn slides_are_kept_when_slide_protection_is_on() {
+    let kept = slide_error(1.0);
+    let flattened = slide_error(0.0);
+    println!("average distance from your slide: protected {kept:.1} cents, unprotected {flattened:.1} cents");
+    assert!(kept < 15.0);
+    assert!(flattened > kept * 1.5);
+}
+
+#[test]
+fn slide_then_landing_ends_on_the_note() {
+    let input = path_voice(&[(220.0, 0.0), (220.0, 0.6), (279.0, 0.25), (279.0, 0.9)]);
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 30.0, humanize: 0.0, glide_keep: 1.0, ..AutotuneCfg::default() };
+    let out = run_shifter(Shifter::autotune(FS, &cfg), &input);
+    let f = pitch_of(&out[out.len() - 9600..]);
+    println!("slide to 279 Hz lands on {f:.2} Hz (C sharp 4 is 277.18)");
+    assert!(cents(f, 277.18).abs() < 5.0);
+}
+
+#[test]
+fn rast_keeps_the_segah_note_that_chromatic_would_flatten() {
+    let segah = 261.63 * 2f32.powf(17.0 * 1200.0 / 53.0 / 1200.0);
+    let sung = segah * 2f32.powf(9.0 / 1200.0);
+    let rast = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, key: 0, scale: 11, ..AutotuneCfg::default() };
+    let chromatic = AutotuneCfg { scale: 0, ..rast.clone() };
+    let input = voiced(sung, 1.5);
+    let in_rast = pitch_of(&run_shifter(Shifter::autotune(FS, &rast), &input)[input.len() - 9600..]);
+    let in_chromatic = pitch_of(&run_shifter(Shifter::autotune(FS, &chromatic), &input)[input.len() - 9600..]);
+    println!("segah is {segah:.2} Hz, sung {sung:.2}: rast {in_rast:.2}, chromatic {in_chromatic:.2}");
+    assert!(cents(in_rast, segah).abs() < 4.0);
+    assert!(cents(in_chromatic, 329.63).abs() < 4.0);
+}
+
+#[test]
+fn every_makam_scale_closes_the_octave_and_stays_ordered() {
+    for scale in 11..20u8 {
+        let t = Tuner::autotune(&AutotuneCfg { scale, ..AutotuneCfg::default() });
+        let notes: Vec<f32> = (0..24).map(|i| t.nearest(60.0 + i as f32 * 0.5)).collect();
+        assert!(notes.windows(2).all(|w| w[1] >= w[0]), "scale {scale}");
+        let octave = t.nearest(72.2) - t.nearest(60.2);
+        assert!((octave - 12.0).abs() < 0.01, "scale {scale}: {octave}");
+    }
 }
