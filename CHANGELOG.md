@@ -4,7 +4,18 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-08
+
 ### Added
+
+- **Smart mix** follows your voice. It measures the pitch of your voice and adapts the low cut, mud, body, presence, harshness and air to a low, medium or high voice, and it recognises the microphone type (headset, laptop or array, condenser, dynamic, phone or Bluetooth) from the device name and from the sound, and adapts to that too. Everything moves slowly and in small steps, and the microphone type can be chosen by hand.
+- **Resonance suppressor** finds and cuts dirty frequencies. It learns the resonances of your room, microphone and voice while you speak and cuts them by up to 8 dB, and the status box names the frequency being cut. It adds 20 ms of delay while on.
+- **De-esser** keyed on the sibilance of your voice, which follows the pitch of your voice.
+- **Auto master** keeps the voice at a steady loudness and shapes the final tone to the pitch of your voice.
+- **Clipper** that rounds off stray peaks above a ceiling, before the limiter.
+- **14 new effects (FX):** harmonizer, octaver, flanger, phaser, tremolo, vibrato, overdrive and distortion, bitcrusher, tape, underwater, trance gate, auto-wah, auto-pan and voice doubler. The pitch shifter also gets a formant shift.
+- **6 new reverbs:** spring, stadium, garage, vintage plate, tunnel and warehouse, 14 in all.
+- **FX ducking:** reverbs and echo get quieter while you speak and swell back in the pauses.
 
 - **Creative effects (FX)** in their own list in the window, separate from the processing chain. Each one has its own on and off switch and its own settings, and any number of them can run together: autotune, pitch shifter, bass boost with an adjustable level, 8D audio, robot voice, vocoder, telephone and radio, chorus, echo and eight reverbs (vocal reverb, small room, bathroom, bright plate, concert hall, cathedral, cave and canyon) with adjustable level, decay time, room size, darkness and pre-delay.
 - **Autotune keeps slides and ornaments.** When your pitch is moving, as in a nağme, a glide or a scoop, the correction steps aside and your slide is heard as sung, then the note is corrected when you land on it. In a test a slide stayed within 10 cents of the sung pitch, against 110 cents with the protection off. *Slide protection* sets how much is left alone, and the new style *Singing with ornaments* is made for makam and arabesque singing.
@@ -12,6 +23,11 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 - **Autotune** with key, scale (chromatic, major, minor, harmonic minor, pentatonic, blues, dorian, mixolydian, whole tone, or your own choice of notes), tuning of A, correction amount, retune speed, humanize, a natural zone that leaves small deviations alone, added vibrato, formant shift and transpose, plus Natural, Pop and Hard styles. Pitch is tracked to within a few cents and corrected notes land within one cent in tests. A voice type setting (low, medium or high) cuts the delay from 37 ms to as little as 17 ms. The status box shows the note you sing, how many cents off it is, and the note it is corrected to.
 - **8D audio** folds the microphone to mono and moves the voice around your head with level, delay and treble differences between the ears, and the voice gets duller when it passes behind you.
 - A microphone with one channel now leaves the program as stereo, so the effects can place sound on both sides.
+
+### Changed
+
+- Pitch shifting down by a large amount, such as an octave, now makes an audible lower pitch. It used to leave a perfectly steady voice almost unchanged.
+- Presets: the clean preset switches the new stages off, the headset preset selects a headset microphone and the natural preset uses lighter settings.
 
 ### Fixed
 
@@ -88,7 +104,8 @@ First public release.
 - Live status with levels, voice detection, gate state, detected tone and the reduction of every effect.
 - Settings that apply instantly and are saved automatically, with `--config` for separate profiles.
 
-[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/BarryAllen53/micmaster/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/BarryAllen53/micmaster/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/BarryAllen53/micmaster/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/BarryAllen53/micmaster/compare/v1.2.0...v1.3.0

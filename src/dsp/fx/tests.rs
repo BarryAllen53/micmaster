@@ -6,6 +6,61 @@ use crate::config::{AutotuneCfg, FxCfg, ReverbCfg, SpatialCfg, VocoderCfg};
 
 const FS: f32 = 48000.0;
 
+fn everything() -> FxCfg {
+    let mut cfg = FxCfg::default();
+    cfg.autotune.enabled = true;
+    cfg.pitch.enabled = true;
+    cfg.bass.enabled = true;
+    cfg.robot.enabled = true;
+    cfg.vocoder.enabled = true;
+    cfg.telephone.enabled = true;
+    cfg.spatial.enabled = true;
+    cfg.chorus.enabled = true;
+    cfg.echo.enabled = true;
+    cfg.flanger.enabled = true;
+    cfg.phaser.enabled = true;
+    cfg.tremolo.enabled = true;
+    cfg.vibrato.enabled = true;
+    cfg.overdrive.enabled = true;
+    cfg.bitcrusher.enabled = true;
+    cfg.tape.enabled = true;
+    cfg.harmonizer.enabled = true;
+    cfg.octaver.enabled = true;
+    cfg.underwater.enabled = true;
+    cfg.trance_gate.enabled = true;
+    cfg.auto_wah.enabled = true;
+    cfg.auto_pan.enabled = true;
+    cfg.doubler.enabled = true;
+    for r in cfg.reverbs.iter_mut() {
+        r.enabled = true;
+    }
+    cfg
+}
+
+fn only(mut set: impl FnMut(&mut FxCfg)) -> FxCfg {
+    let mut cfg = FxCfg::default();
+    set(&mut cfg);
+    cfg
+}
+
+fn render(cfg: &FxCfg, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let mut rack = Rack::new(cfg, FS, 1);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut out = vec![0.0; 960];
+    for block in input.chunks_exact(480) {
+        rack.process(block, &mut out);
+        for f in out.chunks_exact(2) {
+            left.push(f[0]);
+            right.push(f[1]);
+        }
+    }
+    (left, right)
+}
+
+fn block_levels(x: &[f32], block: usize) -> Vec<f32> {
+    x.chunks_exact(block).map(rms).collect()
+}
+
 fn voiced(freq: f32, seconds: f32) -> Vec<f32> {
     let n = (seconds * FS) as usize;
     (0..n)
@@ -97,7 +152,7 @@ fn autotune_keeps_vibrato_when_humanized() {
 
 #[test]
 fn pitch_shifter_octave_up() {
-    let out = run_shifter(Shifter::pitch(FS, 12.0), &voiced(150.0, 1.5));
+    let out = run_shifter(Shifter::voice(FS, 12.0, 0.0), &voiced(150.0, 1.5));
     let f = pitch_of(&out[out.len() - 14400..]);
     println!("+12 st: 150 -> {f:.2}");
     assert!((f - 300.0).abs() < 4.0, "got {f}");
@@ -105,7 +160,7 @@ fn pitch_shifter_octave_up() {
 
 #[test]
 fn pitch_shifter_down_five() {
-    let out = run_shifter(Shifter::pitch(FS, -5.0), &voiced(200.0, 1.5));
+    let out = run_shifter(Shifter::voice(FS, -5.0, 0.0), &voiced(200.0, 1.5));
     let f = pitch_of(&out[out.len() - 14400..]);
     println!("-5 st: 200 -> {f:.2} (want 149.8)");
     assert!((f - 149.8).abs() < 3.0, "got {f}");
@@ -181,19 +236,7 @@ fn spatial_moves_between_ears() {
 
 #[test]
 fn full_rack_stays_finite_and_bounded() {
-    let mut cfg = FxCfg::default();
-    cfg.autotune.enabled = true;
-    cfg.pitch.enabled = true;
-    cfg.bass.enabled = true;
-    cfg.robot.enabled = true;
-    cfg.vocoder.enabled = true;
-    cfg.telephone.enabled = true;
-    cfg.spatial.enabled = true;
-    cfg.chorus.enabled = true;
-    cfg.echo.enabled = true;
-    for r in cfg.reverbs.iter_mut() {
-        r.enabled = true;
-    }
+    let cfg = everything();
     for channels in [1usize, 2, 6] {
         let mut rack = Rack::new(&cfg, FS, channels);
         let input = voiced(160.0, 2.0);
@@ -213,19 +256,7 @@ fn full_rack_stays_finite_and_bounded() {
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn full_rack_runs_faster_than_real_time() {
-    let mut cfg = FxCfg::default();
-    cfg.autotune.enabled = true;
-    cfg.pitch.enabled = true;
-    cfg.bass.enabled = true;
-    cfg.robot.enabled = true;
-    cfg.vocoder.enabled = true;
-    cfg.telephone.enabled = true;
-    cfg.spatial.enabled = true;
-    cfg.chorus.enabled = true;
-    cfg.echo.enabled = true;
-    for r in cfg.reverbs.iter_mut() {
-        r.enabled = true;
-    }
+    let cfg = everything();
     let mut rack = Rack::new(&cfg, FS, 1);
     let input = voiced(160.0, 4.0);
     let mut out = vec![0.0; 960];
@@ -235,7 +266,7 @@ fn full_rack_runs_faster_than_real_time() {
     }
     let factor = 4.0 / start.elapsed().as_secs_f32();
     println!("every effect at once: {factor:.0} times real time");
-    assert!(factor > 3.0);
+    assert!(factor > 2.0);
 }
 
 fn glide_voice(notes: &[(f32, f32)], cents_off: f32, noise: f32) -> (Vec<f32>, Vec<(usize, usize, f32)>) {
@@ -457,5 +488,196 @@ fn every_makam_scale_closes_the_octave_and_stays_ordered() {
         assert!(notes.windows(2).all(|w| w[1] >= w[0]), "scale {scale}");
         let octave = t.nearest(72.2) - t.nearest(60.2);
         assert!((octave - 12.0).abs() < 0.01, "scale {scale}: {octave}");
+    }
+}
+
+#[test]
+fn every_new_effect_changes_the_sound_and_stays_sane() {
+    let input = voiced(170.0, 3.0);
+    let cases: Vec<(&str, FxCfg)> = vec![
+        ("flanger", only(|c| c.flanger.enabled = true)),
+        ("phaser", only(|c| c.phaser.enabled = true)),
+        ("tremolo", only(|c| c.tremolo.enabled = true)),
+        ("vibrato", only(|c| c.vibrato.enabled = true)),
+        ("overdrive", only(|c| c.overdrive.enabled = true)),
+        ("bitcrusher", only(|c| c.bitcrusher.enabled = true)),
+        ("tape", only(|c| c.tape.enabled = true)),
+        ("harmonizer", only(|c| c.harmonizer.enabled = true)),
+        ("octaver", only(|c| c.octaver.enabled = true)),
+        ("underwater", only(|c| c.underwater.enabled = true)),
+        ("trance gate", only(|c| c.trance_gate.enabled = true)),
+        ("auto wah", only(|c| c.auto_wah.enabled = true)),
+        ("auto pan", only(|c| c.auto_pan.enabled = true)),
+        ("doubler", only(|c| c.doubler.enabled = true)),
+        (
+            "formant",
+            only(|c| {
+                c.pitch.enabled = true;
+                c.pitch.semitones = 0.0;
+                c.pitch.formant = 4.0;
+            }),
+        ),
+    ];
+    for (name, cfg) in cases {
+        let (l, r) = render(&cfg, &input);
+        let tail = l.len() / 2;
+        assert!(l.iter().chain(r.iter()).all(|v| v.is_finite() && v.abs() <= 1.0), "{name} is not bounded");
+        let level = rms(&l[tail..]);
+        assert!(level > 0.02, "{name} is nearly silent: {level}");
+        assert!(level < 1.0, "{name} is far too loud: {level}");
+        let difference: f32 = l[tail..].iter().zip(input[tail..].iter()).map(|(a, b)| (a - b).abs()).sum::<f32>() / (l.len() - tail) as f32;
+        let aligned: f32 = l[tail + 2000..].iter().zip(input[tail..].iter()).map(|(a, b)| (a - b).abs()).sum::<f32>() / (l.len() - tail - 2000) as f32;
+        assert!(difference.min(aligned) > 1e-3, "{name} does not change the sound: {difference} {aligned}");
+    }
+}
+
+#[test]
+fn tremolo_moves_the_volume() {
+    let cfg = only(|c| c.tremolo.enabled = true);
+    let (l, _) = render(&cfg, &voiced(170.0, 2.0));
+    let levels = block_levels(&l[24000..], 960);
+    let max = levels.iter().cloned().fold(f32::MIN, f32::max);
+    let min = levels.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(max / min > 2.0, "volume moves only {max} to {min}");
+}
+
+#[test]
+fn bitcrusher_limits_the_number_of_levels() {
+    let cfg = only(|c| {
+        c.bitcrusher.enabled = true;
+        c.bitcrusher.bits = 3.0;
+    });
+    let (l, _) = render(&cfg, &voiced(170.0, 1.0));
+    let mut values: Vec<i32> = l.iter().map(|v| (v * 4096.0).round() as i32).collect();
+    values.sort_unstable();
+    values.dedup();
+    assert!(values.len() <= 9, "{} distinct levels", values.len());
+}
+
+#[test]
+fn octaver_plays_an_octave_lower() {
+    let cfg = only(|c| {
+        c.octaver.enabled = true;
+        c.octaver.dry = 0.0;
+        c.octaver.down = 1.0;
+    });
+    let (l, _) = render(&cfg, &voiced(240.0, 3.0));
+    let part = &l[l.len() / 2..l.len() / 2 + 48000];
+    let at = |hz: f32| {
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for (i, v) in part.iter().enumerate() {
+            let a = std::f32::consts::TAU * hz * i as f32 / FS;
+            re += v * a.cos();
+            im += v * a.sin();
+        }
+        (re * re + im * im).sqrt()
+    };
+    assert!(at(120.0) > 0.25 * at(240.0), "no energy an octave down: {} against {}", at(120.0), at(240.0));
+}
+
+#[test]
+fn trance_gate_cuts_the_voice_in_steps() {
+    let cfg = only(|c| c.trance_gate.enabled = true);
+    let (l, _) = render(&cfg, &voiced(170.0, 2.0));
+    let levels = block_levels(&l[24000..], 240);
+    let max = levels.iter().cloned().fold(f32::MIN, f32::max);
+    let min = levels.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(min < max * 0.2, "gate never closes: {min} {max}");
+}
+
+#[test]
+fn underwater_removes_treble() {
+    let tone: Vec<f32> = (0..48000).map(|i| 0.3 * (std::f32::consts::TAU * 4000.0 * i as f32 / FS).sin()).collect();
+    let cfg = only(|c| c.underwater.enabled = true);
+    let (l, _) = render(&cfg, &tone);
+    assert!(rms(&l[24000..]) < 0.1 * rms(&tone[24000..]), "treble level {}", rms(&l[24000..]));
+}
+
+#[test]
+fn auto_pan_swings_between_ears() {
+    let cfg = only(|c| c.auto_pan.enabled = true);
+    let (l, r) = render(&cfg, &voiced(170.0, 4.0));
+    let balance: Vec<f32> = block_levels(&l, 4800).iter().zip(block_levels(&r, 4800)).map(|(a, b)| 20.0 * (a / b.max(1e-6)).log10()).collect();
+    let max = balance.iter().cloned().fold(f32::MIN, f32::max);
+    let min = balance.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(max > 3.0 && min < -3.0, "balance range {min} to {max}");
+}
+
+#[test]
+fn doubler_fills_both_sides_differently() {
+    let cfg = only(|c| c.doubler.enabled = true);
+    let (l, r) = render(&cfg, &voiced(170.0, 2.0));
+    let tail = l.len() / 2;
+    let diff: Vec<f32> = l[tail..].iter().zip(r[tail..].iter()).map(|(a, b)| a - b).collect();
+    assert!(rms(&diff) > 0.05 * rms(&l[tail..]), "both sides are the same");
+}
+
+#[test]
+fn ducking_makes_reverb_quieter_while_you_speak() {
+    let loud = |duck: f32| {
+        let cfg = only(|c| {
+            c.duck = duck;
+            c.reverbs[0].enabled = true;
+            c.reverbs[0].mix = 1.0;
+        });
+        let (l, r) = render(&cfg, &voiced(170.0, 3.0));
+        let (dry_l, _) = render(&only(|_| {}), &voiced(170.0, 3.0));
+        let wet: Vec<f32> = l.iter().zip(r.iter()).zip(dry_l.iter()).map(|((a, b), d)| 0.5 * (a + b) - d).collect();
+        rms(&wet[wet.len() / 2..])
+    };
+    let (open, ducked) = (loud(0.0), loud(1.0));
+    assert!(ducked < 0.5 * open, "ducked {ducked} open {open}");
+}
+
+#[test]
+fn reverb_blooms_back_after_you_stop() {
+    let mut input = voiced(170.0, 1.0);
+    input.extend(std::iter::repeat_n(0.0, 48000));
+    let cfg = only(|c| {
+        c.duck = 1.0;
+        c.reverbs[5].enabled = true;
+        c.reverbs[5].mix = 1.0;
+    });
+    let (l, _) = render(&cfg, &input);
+    assert!(rms(&l[48000 + 24000..48000 * 2]) > 0.005, "tail never returns");
+}
+
+#[test]
+fn every_reverb_preset_is_stable() {
+    for i in 0..crate::config::REVERB_PRESETS.len() {
+        let cfg = only(|c| {
+            c.reverbs[i].enabled = true;
+            c.reverbs[i].mix = 1.0;
+        });
+        let mut input = voiced(170.0, 1.0);
+        input.extend(std::iter::repeat_n(0.0, 48000 * 6));
+        let (l, _) = render(&cfg, &input);
+        assert!(l.iter().all(|v| v.is_finite()));
+        assert!(rms(&l[l.len() - 4800..]) < 0.02, "{} is still ringing", crate::config::REVERB_PRESETS[i].0);
+    }
+}
+
+#[test]
+fn old_configs_get_the_new_reverbs() {
+    let mut cfg = FxCfg::default();
+    cfg.reverbs.truncate(8);
+    cfg.normalize();
+    assert_eq!(cfg.reverbs.len(), crate::config::REVERB_PRESETS.len());
+}
+
+#[test]
+fn settings_change_keeps_effect_state_running() {
+    let input = voiced(170.0, 2.0);
+    let cfg = everything();
+    let mut a = Rack::new(&cfg, FS, 1);
+    let mut out = vec![0.0; 960];
+    for block in input.chunks_exact(480).take(60) {
+        a.process(block, &mut out);
+    }
+    let mut b = Rack::new(&cfg, FS, 1);
+    b.adopt(&a);
+    for block in input.chunks_exact(480).skip(60).take(20) {
+        b.process(block, &mut out);
+        assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
     }
 }

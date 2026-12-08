@@ -21,7 +21,10 @@ The whole interface is built from standard Windows controls, so it works with sc
 - **Presets:** six built-in presets and your own saved presets, available from the window and the notification area menu.
 - **Live changes:** effect settings apply instantly without dropouts and are saved automatically.
 - **Automatic updates:** new releases are downloaded from GitHub in the background, checked and installed inside the program, without opening a browser.
-- **Creative effects (FX):** autotune, pitch shifter, bass boost, 8D audio, robot voice, vocoder, telephone and radio, chorus, echo and eight reverbs, in a separate list. Switch on as many as you like at once.
+- **Smart mix:** finds out whether your voice is low, medium or high and what kind of microphone you have (headset, laptop array, condenser, dynamic, phone), and adapts the low cut, mud, presence, harshness, air, de-esser and master tone to both.
+- **Dirty frequency suppressor:** learns the resonances of your room, microphone and voice over a few seconds of speech and cuts them automatically, without a manual EQ.
+- **Mix finish:** de-esser keyed on the sibilance, auto master loudness, clipper and true peak limiter.
+- **Creative effects (FX):** 23 effects and 14 reverbs in a separate list, such as autotune, harmonizer, octaver, flanger, phaser, tape, overdrive and underwater. Switch on as many as you like at once. Reverb and echo duck while you speak.
 - **Live status:** input and output levels, voice detection, gate state, detected tone and the reduction of every effect, readable as text.
 
 ## Signal chain
@@ -34,29 +37,46 @@ The whole interface is built from standard Windows controls, so it works with sc
 6. Breath and mouth noise reducer
 7. Leveler
 8. Corrective EQ
-9. Auto tone balance
-10. Dynamic EQ
-11. Peak compressor
-12. Opto compressor
-13. Tone EQ
-14. Multiband compressor
-15. Exciter
-16. Saturation
-17. Mastering EQ
-18. Mastering multiband compressor
-19. Background noise guard
-20. Output gain and limiter
+9. Smart mix (voice pitch and microphone type)
+10. Resonance suppressor
+11. Auto tone balance
+12. Dynamic EQ
+13. Peak compressor
+14. Opto compressor
+15. Tone EQ
+16. Multiband compressor
+17. De-esser
+18. Exciter
+19. Saturation
+20. Mastering EQ
+21. Mastering multiband compressor
+22. Auto master
+23. Background noise guard
+24. Output gain, clipper and limiter
 
-The chain adds about 40 ms of delay on top of the audio buffer, most of it from the voice detection lookahead that keeps word beginnings from being cut.
+The chain adds about 40 ms of delay on top of the audio buffer, most of it from the voice detection lookahead that keeps word beginnings from being cut. The resonance suppressor adds 20 ms more while it is on.
+
+## How the mix adapts
+
+These stages work together and need no setup. They listen only while you speak, change slowly (over a second or two) and every change is limited to a few decibels.
+
+- **Voice pitch.** Smart mix tracks the average pitch of your voice. A low voice gets a gentler low cut, less mud and more presence, a high voice gets a firmer low cut, a little more body and less harshness and air. The de-esser moves with the pitch (about 5.3 kHz for a deep voice, 8.7 kHz for a high one) and auto master shapes the final tone the same way. The status box shows the voice as low, medium or high.
+- **Microphone type.** The type comes from the device name (for example *Headset*, *Array*, *Blue Yeti*, *Hands-Free*) and from what your voice sounds like: bandwidth, bass and noise level. You can also choose it by hand in *Smart mix*. Headsets get a stronger low cut and less boxiness, laptop and array microphones get a firm low cut and more presence, condensers get less harshness, dynamic microphones get more presence and air, and a narrow band phone or Bluetooth headset gets no treble boost where there is no treble. The type measured from the sound is an estimate; if it is wrong, pick the right type in *Smart mix*.
+- **Dirty frequencies.** The resonance suppressor averages the spectrum of your voice while you speak. A narrow peak that stays put while your pitch moves is a resonance of the room, the microphone or the way you hold it, and it is cut by up to 8 dB (adjustable), with the cut following slowly. Mains hum is removed separately by noise reduction. The status box names the frequency being cut.
+- **Level.** Auto master moves the loudness of your voice toward a target level, at most 6 dB either way, and keeps its setting while you are silent. The clipper rounds off stray peaks above its ceiling and the limiter catches the rest.
+- **Sidechain links.** The de-esser is keyed on the sibilance of your voice compared with the whole voice, the gate, the leveler and the noise guard follow the voice detector, and reverb and echo get quieter while you speak (*FX ducking*) and swell back in the pauses.
+
 
 ## Creative effects (FX)
 
 The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick an effect there, switch it on with **Effect enabled** and change its settings in the list below, exactly like the processing effects. Several effects can be on together. They run after the limiter, in this order:
 
 1. Autotune, pitch shifter, robot voice, vocoder, bass boost, telephone and radio
-2. 8D audio
-3. Chorus and echo
-4. Reverbs, mixed in parallel
+2. Harmonizer, octaver, overdrive, bitcrusher, tape, underwater, vibrato, flanger, phaser, tremolo, auto-wah and trance gate
+3. 8D audio
+4. Chorus, voice doubler and auto-pan
+5. Echo
+6. Reverbs, mixed in parallel
 
 The first group works on the microphone mixed to mono. When no effect from the first two groups is on, a stereo microphone keeps its stereo image. A short soft limiter after the effects keeps the sound below full scale.
 
@@ -72,7 +92,10 @@ The first group works on the microphone mixed to mono. When no effect from the f
 - **Bass boost** raises the low end by 0 to 24 dB at a frequency you choose, with optional harmonics so the bass stays audible on small speakers.
 - **8D audio** turns the voice around your head. Use headphones. Choose the time for one turn, the direction or back and forth movement, the width and the front and back effect.
 - **Robot voice** is a ring modulator with metallic ringing. **Vocoder** lets your voice play a synthesizer: sawtooth, square, major or minor chord, or noise for a whisper.
-- **Reverbs:** vocal reverb, small room, bathroom, bright plate, concert hall, cathedral, cave and canyon. Each has its own level, decay time, room size, darkness and pre-delay.
+- **Harmonizer** adds two extra voices at the intervals you choose, **octaver** adds an octave below and above, **vibrato** and **tremolo** move the pitch and the volume, **flanger** and **phaser** sweep the sound, **auto-wah** opens a filter the louder you speak, **trance gate** chops the voice in rhythm, **auto-pan** moves it between the ears, and **voice doubler** adds a second take on each side.
+- **Overdrive and distortion**, **bitcrusher** (lo-fi and retro game), **tape** (warm saturation with wow and flutter) and **underwater** change the character of the voice. *Formant shift* in the pitch shifter makes the voice smaller or bigger.
+- **Reverbs:** vocal reverb, small room, bathroom, bright plate, concert hall, cathedral, cave, canyon, spring, stadium, garage, vintage plate, tunnel and warehouse. Each has its own level, decay time, room size, darkness and pre-delay.
+- **FX ducking** makes reverbs and echo quieter while you speak, by up to the amount you set, so the voice stays clear and the tail fills the pauses.
 
 Effect settings are stored in presets together with everything else.
 
@@ -89,7 +112,7 @@ Choose the channels in **General**, **Channels**. A change applies when processi
 - **Stereo**, **5.1 surround** or **7.1 surround:** the microphone's channels mapped to that layout.
 - **Channel 1 only** to **Channel 8 only:** one channel of the microphone. If it does not have that channel, all channels are mixed.
 
-**General** also has quick on and off switches for noise reduction, the noise gate, the breath and mouth noise reducer, the background noise guard, the pop filter, the leveler and auto tone balance.
+**General** also has quick on and off switches for noise reduction, the noise gate, the breath and mouth noise reducer, the background noise guard, the pop filter, the leveler, auto tone balance, smart mix, the resonance suppressor, the de-esser, auto master and the clipper.
 
 ## Requirements
 

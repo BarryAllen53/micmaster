@@ -363,6 +363,85 @@ impl Default for LimiterCfg {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
+pub struct ClipperCfg {
+    pub enabled: bool,
+    pub ceiling_db: f32,
+    pub softness: f32,
+}
+
+impl Default for ClipperCfg {
+    fn default() -> Self {
+        Self { enabled: true, ceiling_db: -2.0, softness: 0.3 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct DeEsserCfg {
+    pub enabled: bool,
+    pub frequency: f32,
+    pub threshold_db: f32,
+    pub max_reduction_db: f32,
+    pub follow_voice: bool,
+}
+
+impl Default for DeEsserCfg {
+    fn default() -> Self {
+        Self { enabled: true, frequency: 6800.0, threshold_db: -9.0, max_reduction_db: 9.0, follow_voice: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ResonanceCfg {
+    pub enabled: bool,
+    pub sensitivity_db: f32,
+    pub depth: f32,
+    pub max_reduction_db: f32,
+    pub low_hz: f32,
+    pub high_hz: f32,
+}
+
+impl Default for ResonanceCfg {
+    fn default() -> Self {
+        Self { enabled: true, sensitivity_db: 4.0, depth: 0.7, max_reduction_db: 8.0, low_hz: 180.0, high_hz: 14000.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct SmartMixCfg {
+    pub enabled: bool,
+    pub strength: f32,
+    pub mic_type: u8,
+    pub follow_register: bool,
+    pub follow_mic: bool,
+}
+
+impl Default for SmartMixCfg {
+    fn default() -> Self {
+        Self { enabled: true, strength: 0.8, mic_type: 0, follow_register: true, follow_mic: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct AutoMasterCfg {
+    pub enabled: bool,
+    pub target_db: f32,
+    pub max_gain_db: f32,
+    pub tone_follow: f32,
+    pub speed_ms: f32,
+}
+
+impl Default for AutoMasterCfg {
+    fn default() -> Self {
+        Self { enabled: true, target_db: -19.0, max_gain_db: 6.0, tone_follow: 0.7, speed_ms: 2500.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct AutotuneCfg {
     pub enabled: bool,
     pub key: u8,
@@ -410,11 +489,12 @@ impl Default for AutotuneCfg {
 pub struct PitchCfg {
     pub enabled: bool,
     pub semitones: f32,
+    pub formant: f32,
 }
 
 impl Default for PitchCfg {
     fn default() -> Self {
-        Self { enabled: false, semitones: 4.0 }
+        Self { enabled: false, semitones: 4.0, formant: 0.0 }
     }
 }
 
@@ -532,6 +612,219 @@ impl Default for TelephoneCfg {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
+pub struct FlangerCfg {
+    pub enabled: bool,
+    pub rate_hz: f32,
+    pub depth_ms: f32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+
+impl Default for FlangerCfg {
+    fn default() -> Self {
+        Self { enabled: false, rate_hz: 0.25, depth_ms: 2.5, feedback: 0.5, mix: 0.5 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct PhaserCfg {
+    pub enabled: bool,
+    pub rate_hz: f32,
+    pub depth: f32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+
+impl Default for PhaserCfg {
+    fn default() -> Self {
+        Self { enabled: false, rate_hz: 0.4, depth: 0.8, feedback: 0.5, mix: 0.5 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TremoloCfg {
+    pub enabled: bool,
+    pub rate_hz: f32,
+    pub depth: f32,
+}
+
+impl Default for TremoloCfg {
+    fn default() -> Self {
+        Self { enabled: false, rate_hz: 5.0, depth: 0.6 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct VibratoCfg {
+    pub enabled: bool,
+    pub rate_hz: f32,
+    pub depth_cents: f32,
+}
+
+impl Default for VibratoCfg {
+    fn default() -> Self {
+        Self { enabled: false, rate_hz: 5.5, depth_cents: 35.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct OverdriveCfg {
+    pub enabled: bool,
+    pub drive: f32,
+    pub tone_hz: f32,
+    pub level_db: f32,
+    pub mix: f32,
+}
+
+impl Default for OverdriveCfg {
+    fn default() -> Self {
+        Self { enabled: false, drive: 0.5, tone_hz: 4500.0, level_db: -6.0, mix: 1.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct BitcrusherCfg {
+    pub enabled: bool,
+    pub bits: f32,
+    pub rate_hz: f32,
+    pub mix: f32,
+}
+
+impl Default for BitcrusherCfg {
+    fn default() -> Self {
+        Self { enabled: false, bits: 8.0, rate_hz: 8000.0, mix: 1.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TapeCfg {
+    pub enabled: bool,
+    pub saturation: f32,
+    pub wobble: f32,
+    pub tone_hz: f32,
+}
+
+impl Default for TapeCfg {
+    fn default() -> Self {
+        Self { enabled: false, saturation: 0.4, wobble: 0.3, tone_hz: 7500.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct HarmonizerCfg {
+    pub enabled: bool,
+    pub first: f32,
+    pub second: f32,
+    pub level: f32,
+}
+
+impl Default for HarmonizerCfg {
+    fn default() -> Self {
+        Self { enabled: false, first: 4.0, second: 7.0, level: 0.5 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct OctaverCfg {
+    pub enabled: bool,
+    pub down: f32,
+    pub up: f32,
+    pub dry: f32,
+}
+
+impl Default for OctaverCfg {
+    fn default() -> Self {
+        Self { enabled: false, down: 0.6, up: 0.0, dry: 1.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct UnderwaterCfg {
+    pub enabled: bool,
+    pub muffle_hz: f32,
+    pub wobble: f32,
+    pub mix: f32,
+}
+
+impl Default for UnderwaterCfg {
+    fn default() -> Self {
+        Self { enabled: false, muffle_hz: 800.0, wobble: 0.6, mix: 1.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TranceGateCfg {
+    pub enabled: bool,
+    pub pattern: u8,
+    pub rate_hz: f32,
+    pub depth: f32,
+    pub smooth: f32,
+}
+
+impl Default for TranceGateCfg {
+    fn default() -> Self {
+        Self { enabled: false, pattern: 0, rate_hz: 8.0, depth: 1.0, smooth: 0.3 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct AutoWahCfg {
+    pub enabled: bool,
+    pub sensitivity: f32,
+    pub low_hz: f32,
+    pub high_hz: f32,
+    pub resonance: f32,
+    pub mix: f32,
+}
+
+impl Default for AutoWahCfg {
+    fn default() -> Self {
+        Self { enabled: false, sensitivity: 0.6, low_hz: 350.0, high_hz: 2800.0, resonance: 0.6, mix: 0.8 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct AutoPanCfg {
+    pub enabled: bool,
+    pub rate_hz: f32,
+    pub depth: f32,
+}
+
+impl Default for AutoPanCfg {
+    fn default() -> Self {
+        Self { enabled: false, rate_hz: 0.5, depth: 0.8 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct DoublerCfg {
+    pub enabled: bool,
+    pub spread_ms: f32,
+    pub detune: f32,
+    pub mix: f32,
+}
+
+impl Default for DoublerCfg {
+    fn default() -> Self {
+        Self { enabled: false, spread_ms: 22.0, detune: 0.5, mix: 0.5 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct ReverbCfg {
     pub enabled: bool,
     pub mix: f32,
@@ -547,7 +840,7 @@ impl Default for ReverbCfg {
     }
 }
 
-pub const REVERB_PRESETS: [(&str, f32, f32, f32, f32, f32); 8] = [
+pub const REVERB_PRESETS: [(&str, f32, f32, f32, f32, f32); 14] = [
     ("Vocal reverb", 1.4, 0.8, 7000.0, 20.0, 0.25),
     ("Small room", 0.5, 0.45, 5500.0, 4.0, 0.22),
     ("Bathroom", 0.9, 0.35, 9000.0, 2.0, 0.3),
@@ -556,6 +849,12 @@ pub const REVERB_PRESETS: [(&str, f32, f32, f32, f32, f32); 8] = [
     ("Cathedral", 6.0, 2.4, 4500.0, 45.0, 0.28),
     ("Cave", 4.5, 2.0, 3000.0, 60.0, 0.35),
     ("Canyon", 3.5, 3.0, 5000.0, 90.0, 0.3),
+    ("Spring", 1.8, 0.6, 3800.0, 6.0, 0.28),
+    ("Stadium", 3.8, 3.0, 4200.0, 110.0, 0.3),
+    ("Garage", 1.2, 0.7, 6500.0, 5.0, 0.25),
+    ("Vintage plate", 2.4, 1.1, 5500.0, 15.0, 0.22),
+    ("Tunnel", 5.0, 2.2, 3500.0, 40.0, 0.3),
+    ("Warehouse", 3.2, 2.6, 4800.0, 70.0, 0.28),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -570,6 +869,21 @@ pub struct FxCfg {
     pub spatial: SpatialCfg,
     pub chorus: ChorusCfg,
     pub echo: EchoCfg,
+    pub flanger: FlangerCfg,
+    pub phaser: PhaserCfg,
+    pub tremolo: TremoloCfg,
+    pub vibrato: VibratoCfg,
+    pub overdrive: OverdriveCfg,
+    pub bitcrusher: BitcrusherCfg,
+    pub tape: TapeCfg,
+    pub harmonizer: HarmonizerCfg,
+    pub octaver: OctaverCfg,
+    pub underwater: UnderwaterCfg,
+    pub trance_gate: TranceGateCfg,
+    pub auto_wah: AutoWahCfg,
+    pub auto_pan: AutoPanCfg,
+    pub doubler: DoublerCfg,
+    pub duck: f32,
     pub reverbs: Vec<ReverbCfg>,
 }
 
@@ -585,6 +899,21 @@ impl Default for FxCfg {
             spatial: SpatialCfg::default(),
             chorus: ChorusCfg::default(),
             echo: EchoCfg::default(),
+            flanger: FlangerCfg::default(),
+            phaser: PhaserCfg::default(),
+            tremolo: TremoloCfg::default(),
+            vibrato: VibratoCfg::default(),
+            overdrive: OverdriveCfg::default(),
+            bitcrusher: BitcrusherCfg::default(),
+            tape: TapeCfg::default(),
+            harmonizer: HarmonizerCfg::default(),
+            octaver: OctaverCfg::default(),
+            underwater: UnderwaterCfg::default(),
+            trance_gate: TranceGateCfg::default(),
+            auto_wah: AutoWahCfg::default(),
+            auto_pan: AutoPanCfg::default(),
+            doubler: DoublerCfg::default(),
+            duck: 0.4,
             reverbs: REVERB_PRESETS
                 .iter()
                 .map(|&(_, decay_s, size, damping_hz, predelay_ms, mix)| ReverbCfg { enabled: false, mix, decay_s, size, damping_hz, predelay_ms })
@@ -646,7 +975,12 @@ pub struct Config {
     pub eq_master: Vec<EqBand>,
     pub master_multiband: MasterMultibandCfg,
     pub noise_guard: NoiseGuardCfg,
+    pub smart_mix: SmartMixCfg,
+    pub resonance: ResonanceCfg,
+    pub de_esser: DeEsserCfg,
+    pub auto_master: AutoMasterCfg,
     pub output_gain_db: f32,
+    pub clipper: ClipperCfg,
     pub limiter: LimiterCfg,
     pub fx: FxCfg,
 }
@@ -686,7 +1020,12 @@ impl Default for Config {
             eq_master: vec![band(EqKind::LowShelf, 90.0, 0.5, 0.7), band(EqKind::HighShelf, 12000.0, 1.0, 0.7), spare(1000.0), spare(4000.0)],
             master_multiband: MasterMultibandCfg::default(),
             noise_guard: NoiseGuardCfg::default(),
+            smart_mix: SmartMixCfg::default(),
+            resonance: ResonanceCfg::default(),
+            de_esser: DeEsserCfg::default(),
+            auto_master: AutoMasterCfg::default(),
             output_gain_db: 0.0,
+            clipper: ClipperCfg::default(),
             limiter: LimiterCfg::default(),
             fx: FxCfg::default(),
         }

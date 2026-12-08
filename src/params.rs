@@ -1,5 +1,6 @@
 use crate::config::{ChannelMode, CompressorCfg, Config, DynBand, EqBand, EqKind, FxCfg, ReverbCfg, REVERB_PRESETS};
 use crate::dsp::fx::SCALE_NAMES;
+use crate::dsp::smart::MIC_CHOICES;
 
 type Getter = Box<dyn Fn(&Config) -> f32>;
 type Setter = Box<dyn Fn(&mut Config, f32)>;
@@ -37,6 +38,7 @@ const EQ_TYPES: &[&str] = &["Peak", "Low shelf", "High shelf", "Low pass", "High
 const NOTES: &[&str] = &["C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G sharp", "A", "A sharp", "B"];
 const VOCODER_CARRIERS: &[&str] = &["Sawtooth (robot choir)", "Square (hollow)", "Major chord", "Minor chord", "Noise (whisper)"];
 const SPIN_DIRECTIONS: &[&str] = &["Clockwise", "Counter-clockwise", "Back and forth, left to right"];
+const GATE_PATTERNS: &[&str] = &["Straight eighths", "Syncopated", "Triplet stutter", "Long and short"];
 const TELEPHONE_STYLES: &[&str] = &["Telephone", "AM radio", "Megaphone", "Walkie-talkie"];
 const CHANNELS: &[&str] = &[
     "Automatic (all channels of the microphone)",
@@ -473,7 +475,10 @@ fn fx_sections(cfg: &Config) -> Vec<Section> {
         toggle!(
             Section::new(
                 "FX pitch shifter (deeper or higher voice)",
-                vec![num!("Shift", -12.0, 12.0, "semitones", 1, |c| c.fx.pitch.semitones)],
+                vec![
+                    num!("Shift", -12.0, 12.0, "semitones", 1, |c| c.fx.pitch.semitones),
+                    num!("Formant shift (positive sounds smaller, negative sounds bigger)", -6.0, 6.0, "semitones", 1, |c| c.fx.pitch.formant),
+                ],
                 Box::new(|c| c.fx.pitch = Default::default())
             )
             .fx(),
@@ -582,6 +587,188 @@ fn fx_sections(cfg: &Config) -> Vec<Section> {
             .fx(),
             |c| c.fx.echo.enabled
         ),
+        toggle!(
+            Section::new(
+                "FX flanger (jet sweep)",
+                vec![
+                    num!("Speed", 0.02, 10.0, "Hz", 2, |c| c.fx.flanger.rate_hz),
+                    num!("Depth", 0.1, 8.0, "ms", 1, |c| c.fx.flanger.depth_ms),
+                    percent("Feedback", |c| c.fx.flanger.feedback, |c, v| c.fx.flanger.feedback = v),
+                    percent("Mix", |c| c.fx.flanger.mix, |c, v| c.fx.flanger.mix = v),
+                ],
+                Box::new(|c| c.fx.flanger = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.flanger.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX phaser (swirling sweep)",
+                vec![
+                    num!("Speed", 0.02, 10.0, "Hz", 2, |c| c.fx.phaser.rate_hz),
+                    percent("Depth", |c| c.fx.phaser.depth, |c, v| c.fx.phaser.depth = v),
+                    percent("Feedback", |c| c.fx.phaser.feedback, |c, v| c.fx.phaser.feedback = v),
+                    percent("Mix", |c| c.fx.phaser.mix, |c, v| c.fx.phaser.mix = v),
+                ],
+                Box::new(|c| c.fx.phaser = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.phaser.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX tremolo (pulsing volume)",
+                vec![num!("Speed", 0.1, 30.0, "Hz", 1, |c| c.fx.tremolo.rate_hz), percent("Depth", |c| c.fx.tremolo.depth, |c, v| c.fx.tremolo.depth = v),],
+                Box::new(|c| c.fx.tremolo = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.tremolo.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX vibrato (wobbling pitch)",
+                vec![num!("Speed", 0.5, 12.0, "Hz", 1, |c| c.fx.vibrato.rate_hz), num!("Depth", 0.0, 100.0, "cents", 0, |c| c.fx.vibrato.depth_cents),],
+                Box::new(|c| c.fx.vibrato = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.vibrato.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX overdrive and distortion",
+                vec![
+                    percent("Drive", |c| c.fx.overdrive.drive, |c, v| c.fx.overdrive.drive = v),
+                    num!("Tone (lower is darker)", 800.0, 20000.0, "Hz", 0, |c| c.fx.overdrive.tone_hz),
+                    num!("Level", -24.0, 12.0, "dB", 1, |c| c.fx.overdrive.level_db),
+                    percent("Mix", |c| c.fx.overdrive.mix, |c, v| c.fx.overdrive.mix = v),
+                ],
+                Box::new(|c| c.fx.overdrive = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.overdrive.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX bitcrusher (lo-fi, retro game)",
+                vec![
+                    num!("Bit depth", 1.0, 16.0, "bits", 0, |c| c.fx.bitcrusher.bits),
+                    num!("Sample rate", 500.0, 48000.0, "Hz", 0, |c| c.fx.bitcrusher.rate_hz),
+                    percent("Mix", |c| c.fx.bitcrusher.mix, |c, v| c.fx.bitcrusher.mix = v),
+                ],
+                Box::new(|c| c.fx.bitcrusher = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.bitcrusher.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX tape (warm saturation and wobble)",
+                vec![
+                    percent("Saturation", |c| c.fx.tape.saturation, |c, v| c.fx.tape.saturation = v),
+                    percent("Wow and flutter", |c| c.fx.tape.wobble, |c, v| c.fx.tape.wobble = v),
+                    num!("Treble loss (lower is darker)", 1500.0, 20000.0, "Hz", 0, |c| c.fx.tape.tone_hz),
+                ],
+                Box::new(|c| c.fx.tape = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.tape.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX harmonizer (two extra singing voices)",
+                vec![
+                    num!("First voice", -12.0, 12.0, "semitones", 0, |c| c.fx.harmonizer.first),
+                    num!("Second voice (0 turns it off)", -12.0, 12.0, "semitones", 0, |c| c.fx.harmonizer.second),
+                    percent("Level of the extra voices", |c| c.fx.harmonizer.level, |c, v| c.fx.harmonizer.level = v),
+                ],
+                Box::new(|c| c.fx.harmonizer = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.harmonizer.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX octaver (octave below and above)",
+                vec![
+                    percent("Octave below", |c| c.fx.octaver.down, |c, v| c.fx.octaver.down = v),
+                    percent("Octave above", |c| c.fx.octaver.up, |c, v| c.fx.octaver.up = v),
+                    percent("Original voice", |c| c.fx.octaver.dry, |c, v| c.fx.octaver.dry = v),
+                ],
+                Box::new(|c| c.fx.octaver = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.octaver.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX underwater",
+                vec![
+                    num!("Muffling (lower is deeper)", 200.0, 4000.0, "Hz", 0, |c| c.fx.underwater.muffle_hz),
+                    percent("Wobble", |c| c.fx.underwater.wobble, |c, v| c.fx.underwater.wobble = v),
+                    percent("Mix", |c| c.fx.underwater.mix, |c, v| c.fx.underwater.mix = v),
+                ],
+                Box::new(|c| c.fx.underwater = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.underwater.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX trance gate (rhythmic chopping)",
+                vec![
+                    Param::choice("Pattern", GATE_PATTERNS, Box::new(|c| c.fx.trance_gate.pattern as f32), Box::new(|c, v| c.fx.trance_gate.pattern = v.round() as u8)),
+                    num!("Speed (steps per second)", 1.0, 32.0, "Hz", 1, |c| c.fx.trance_gate.rate_hz),
+                    percent("Depth", |c| c.fx.trance_gate.depth, |c, v| c.fx.trance_gate.depth = v),
+                    percent("Smoothness", |c| c.fx.trance_gate.smooth, |c, v| c.fx.trance_gate.smooth = v),
+                ],
+                Box::new(|c| c.fx.trance_gate = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.trance_gate.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX auto-wah (the louder you speak, the higher it sweeps)",
+                vec![
+                    percent("Sensitivity", |c| c.fx.auto_wah.sensitivity, |c, v| c.fx.auto_wah.sensitivity = v),
+                    num!("Lowest frequency", 100.0, 2000.0, "Hz", 0, |c| c.fx.auto_wah.low_hz),
+                    num!("Highest frequency", 500.0, 12000.0, "Hz", 0, |c| c.fx.auto_wah.high_hz),
+                    percent("Resonance", |c| c.fx.auto_wah.resonance, |c, v| c.fx.auto_wah.resonance = v),
+                    percent("Mix", |c| c.fx.auto_wah.mix, |c, v| c.fx.auto_wah.mix = v),
+                ],
+                Box::new(|c| c.fx.auto_wah = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.auto_wah.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX auto-pan (voice moves left and right)",
+                vec![num!("Speed", 0.05, 10.0, "Hz", 2, |c| c.fx.auto_pan.rate_hz), percent("Width", |c| c.fx.auto_pan.depth, |c, v| c.fx.auto_pan.depth = v),],
+                Box::new(|c| c.fx.auto_pan = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.auto_pan.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX voice doubler (a second take on each side)",
+                vec![
+                    num!("Delay of the doubles", 8.0, 50.0, "ms", 0, |c| c.fx.doubler.spread_ms),
+                    percent("Natural drift", |c| c.fx.doubler.detune, |c, v| c.fx.doubler.detune = v),
+                    percent("Level of the doubles", |c| c.fx.doubler.mix, |c, v| c.fx.doubler.mix = v),
+                ],
+                Box::new(|c| c.fx.doubler = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.doubler.enabled
+        ),
+        Section::new(
+            "FX ducking (reverb and echo get quieter while you speak and bloom in the pauses)",
+            vec![percent("Ducking amount", |c| c.fx.duck, |c, v| c.fx.duck = v)],
+            Box::new(|c| c.fx.duck = FxCfg::default().duck),
+        )
+        .fx(),
     ];
     out.extend(reverb_sections(cfg));
     out
@@ -610,6 +797,11 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
                 switch("Pop filter", |c| c.pop_filter.enabled, |c, on| c.pop_filter.enabled = on),
                 switch("Leveler", |c| c.leveler.enabled, |c, on| c.leveler.enabled = on),
                 switch("Auto tone balance", |c| c.auto_tone.enabled, |c, on| c.auto_tone.enabled = on),
+                switch("Smart mix (adapts to your voice and microphone)", |c| c.smart_mix.enabled, |c, on| c.smart_mix.enabled = on),
+                switch("Resonance suppressor (finds and cuts dirty frequencies)", |c| c.resonance.enabled, |c, on| c.resonance.enabled = on),
+                switch("De-esser", |c| c.de_esser.enabled, |c, on| c.de_esser.enabled = on),
+                switch("Auto master (loudness and tone)", |c| c.auto_master.enabled, |c, on| c.auto_master.enabled = on),
+                switch("Clipper", |c| c.clipper.enabled, |c, on| c.clipper.enabled = on),
             ],
             Box::new(|c| {
                 let d = Config::default();
@@ -625,6 +817,11 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
                 c.pop_filter.enabled = d.pop_filter.enabled;
                 c.leveler.enabled = d.leveler.enabled;
                 c.auto_tone.enabled = d.auto_tone.enabled;
+                c.smart_mix.enabled = d.smart_mix.enabled;
+                c.resonance.enabled = d.resonance.enabled;
+                c.de_esser.enabled = d.de_esser.enabled;
+                c.auto_master.enabled = d.auto_master.enabled;
+                c.clipper.enabled = d.clipper.enabled;
             }),
         ),
         toggle!(
@@ -724,6 +921,33 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
     out.extend(eq_sections("Corrective EQ", |c| &c.eq_corrective, |c| &mut c.eq_corrective, cfg));
     out.push(toggle!(
         Section::new(
+            "Smart mix (adapts to your voice pitch and microphone type)",
+            vec![
+                percent("Strength", |c| c.smart_mix.strength, |c, v| c.smart_mix.strength = v),
+                Param::choice("Microphone type", MIC_CHOICES, Box::new(|c| c.smart_mix.mic_type as f32), Box::new(|c, v| c.smart_mix.mic_type = v.round() as u8)),
+                flag!("Adapt to voice pitch (low, medium or high voice)", |c| c.smart_mix.follow_register),
+                flag!("Adapt to microphone type", |c| c.smart_mix.follow_mic),
+            ],
+            Box::new(|c| c.smart_mix = Default::default()),
+        ),
+        |c| c.smart_mix.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
+            "Resonance suppressor (learns and cuts dirty frequencies, adds 20 ms delay)",
+            vec![
+                num!("Sensitivity (how far a peak must stand out before it is cut)", 0.0, 15.0, "dB", 1, |c| c.resonance.sensitivity_db),
+                percent("Strength", |c| c.resonance.depth, |c, v| c.resonance.depth = v),
+                num!("Maximum cut", 0.0, 18.0, "dB", 1, |c| c.resonance.max_reduction_db),
+                num!("Lowest frequency to look at", 60.0, 4000.0, "Hz", 0, |c| c.resonance.low_hz),
+                num!("Highest frequency to look at", 1000.0, 20000.0, "Hz", 0, |c| c.resonance.high_hz),
+            ],
+            Box::new(|c| c.resonance = Default::default()),
+        ),
+        |c| c.resonance.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
             "Auto tone balance (detects dark or bright sound)",
             vec![
                 Param::number("Strength", 0.0, 100.0, "percent", 0, Box::new(|c| c.auto_tone.strength * 100.0), Box::new(|c, v| c.auto_tone.strength = v / 100.0)),
@@ -771,6 +995,19 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
     out.push(toggle!(Section::new("Multiband compressor", mb, Box::new(|c| c.multiband = Default::default())), |c| c.multiband.enabled));
     out.push(toggle!(
         Section::new(
+            "De-esser (tames harsh S and T sounds)",
+            vec![
+                flag!("Follow the pitch of your voice automatically", |c| c.de_esser.follow_voice),
+                num!("Frequency (used when not following)", 3000.0, 12000.0, "Hz", 0, |c| c.de_esser.frequency),
+                num!("Threshold (higher catches only the harshest sounds)", -30.0, 0.0, "dB", 1, |c| c.de_esser.threshold_db),
+                num!("Maximum reduction", 0.0, 24.0, "dB", 1, |c| c.de_esser.max_reduction_db),
+            ],
+            Box::new(|c| c.de_esser = Default::default()),
+        ),
+        |c| c.de_esser.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
             "Exciter (clarity and air)",
             vec![
                 num!("Frequency", 1000.0, 12000.0, "Hz", 0, |c| c.exciter.frequency),
@@ -815,6 +1052,30 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
             Box::new(|c| c.noise_guard = Default::default()),
         ),
         |c| c.noise_guard.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
+            "Auto master (keeps loudness steady and follows your voice pitch)",
+            vec![
+                num!("Target voice level", -40.0, -6.0, "dB", 1, |c| c.auto_master.target_db),
+                num!("Maximum change", 0.0, 18.0, "dB", 1, |c| c.auto_master.max_gain_db),
+                num!("Speed", 200.0, 20000.0, "ms", 0, |c| c.auto_master.speed_ms),
+                percent("Tone follows voice pitch", |c| c.auto_master.tone_follow, |c, v| c.auto_master.tone_follow = v),
+            ],
+            Box::new(|c| c.auto_master = Default::default()),
+        ),
+        |c| c.auto_master.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
+            "Clipper (shaves stray peaks before the limiter)",
+            vec![
+                num!("Ceiling", -12.0, 0.0, "dB", 1, |c| c.clipper.ceiling_db),
+                percent("Softness (higher starts rounding peaks earlier)", |c| c.clipper.softness, |c, v| c.clipper.softness = v),
+            ],
+            Box::new(|c| c.clipper = Default::default()),
+        ),
+        |c| c.clipper.enabled
     ));
     out.push(toggle!(
         Section::new(

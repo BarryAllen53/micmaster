@@ -1,19 +1,25 @@
 pub mod autotone;
 pub mod breath;
 pub mod chain;
+pub mod clipper;
+pub mod deesser;
 pub mod dynamics;
 pub mod dyneq;
 pub mod exciter;
 pub mod fft;
 pub mod filters;
 pub mod fx;
+pub mod master;
 pub mod multiband;
 pub mod noiseguard;
 pub mod noisereduction;
 pub mod opto;
+pub mod pitch;
 pub mod popfilter;
 pub mod resampler;
+pub mod resonance;
 pub mod saturation;
+pub mod smart;
 
 const DB_PER_OCTAVE: f32 = 6.020_6;
 

@@ -1,4 +1,6 @@
 mod color;
+mod gritty;
+mod modfx;
 mod psola;
 mod reverb;
 mod spatial;
@@ -6,14 +8,130 @@ mod vocoder;
 
 use crate::config::FxCfg;
 use color::{Bass, Chorus, Echo, Robot, Telephone};
+use gritty::{Bitcrusher, Harmonizer, Octaver, Overdrive, Tape};
+use modfx::{AutoPan, AutoWah, Doubler, Flanger, Phaser, TranceGate, Tremolo, Underwater, Vibrato};
 use psola::Shifter;
 use reverb::Reverb;
 use spatial::Spatial;
+use std::any::Any;
 use vocoder::Vocoder;
 
 pub use psola::SCALE_NAMES;
 
 const SOFT_KNEE: f32 = 0.9;
+const DUCK_ATTACK_MS: f32 = 4.0;
+const DUCK_RELEASE_MS: f32 = 180.0;
+const DUCK_FULL_LEVEL: f32 = 0.1;
+
+pub trait Mono: Send {
+    fn run(&mut self, x: f32) -> f32;
+    fn adopt_any(&mut self, old: &dyn Any);
+    fn as_any(&self) -> &dyn Any;
+}
+
+pub trait Wide: Send {
+    fn run(&mut self, l: f32, r: f32) -> (f32, f32);
+    fn adopt_any(&mut self, old: &dyn Any);
+    fn as_any(&self) -> &dyn Any;
+}
+
+macro_rules! mono_fx {
+    ($($t:ty),*) => {$(
+        impl Mono for $t {
+            fn run(&mut self, x: f32) -> f32 {
+                self.process(x)
+            }
+
+            fn adopt_any(&mut self, old: &dyn Any) {
+                if let Some(o) = old.downcast_ref::<$t>() {
+                    self.adopt(o);
+                }
+            }
+
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+    )*};
+}
+
+macro_rules! wide_fx {
+    ($($t:ty),*) => {$(
+        impl Wide for $t {
+            fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
+                self.process(l, r)
+            }
+
+            fn adopt_any(&mut self, old: &dyn Any) {
+                if let Some(o) = old.downcast_ref::<$t>() {
+                    self.adopt(o);
+                }
+            }
+
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+    )*};
+}
+
+mono_fx!(Flanger, Phaser, Tremolo, Vibrato, AutoWah, TranceGate, Underwater, Overdrive, Bitcrusher, Tape, Harmonizer, Octaver);
+wide_fx!(AutoPan, Doubler);
+
+type Extras = Vec<(u8, Box<dyn Mono>)>;
+type Wides = Vec<(u8, Box<dyn Wide>)>;
+
+fn extras(cfg: &FxCfg, fs: f32) -> Extras {
+    let mut list: Extras = Vec::new();
+    if cfg.harmonizer.enabled {
+        list.push((0, Box::new(Harmonizer::new(fs, &cfg.harmonizer))));
+    }
+    if cfg.octaver.enabled {
+        list.push((1, Box::new(Octaver::new(fs, &cfg.octaver))));
+    }
+    if cfg.overdrive.enabled {
+        list.push((2, Box::new(Overdrive::new(fs, &cfg.overdrive))));
+    }
+    if cfg.bitcrusher.enabled {
+        list.push((3, Box::new(Bitcrusher::new(fs, &cfg.bitcrusher))));
+    }
+    if cfg.tape.enabled {
+        list.push((4, Box::new(Tape::new(fs, &cfg.tape))));
+    }
+    if cfg.underwater.enabled {
+        list.push((5, Box::new(Underwater::new(fs, &cfg.underwater))));
+    }
+    if cfg.vibrato.enabled {
+        list.push((6, Box::new(Vibrato::new(fs, &cfg.vibrato))));
+    }
+    if cfg.flanger.enabled {
+        list.push((7, Box::new(Flanger::new(fs, &cfg.flanger))));
+    }
+    if cfg.phaser.enabled {
+        list.push((8, Box::new(Phaser::new(fs, &cfg.phaser))));
+    }
+    if cfg.tremolo.enabled {
+        list.push((9, Box::new(Tremolo::new(fs, &cfg.tremolo))));
+    }
+    if cfg.auto_wah.enabled {
+        list.push((10, Box::new(AutoWah::new(fs, &cfg.auto_wah))));
+    }
+    if cfg.trance_gate.enabled {
+        list.push((11, Box::new(TranceGate::new(fs, &cfg.trance_gate))));
+    }
+    list
+}
+
+fn wides(cfg: &FxCfg, fs: f32) -> Wides {
+    let mut list: Wides = Vec::new();
+    if cfg.doubler.enabled {
+        list.push((0, Box::new(Doubler::new(fs, &cfg.doubler))));
+    }
+    if cfg.auto_pan.enabled {
+        list.push((1, Box::new(AutoPan::new(fs, &cfg.auto_pan))));
+    }
+    list
+}
 
 pub struct Delay {
     buf: Vec<f32>,
@@ -107,10 +225,16 @@ pub struct Rack {
     vocoder: Option<Vocoder>,
     bass: Option<Bass>,
     telephone: Option<Telephone>,
+    extras: Extras,
     spatial: Option<Spatial>,
     chorus: Option<Chorus>,
+    wides: Wides,
     echo: Option<Echo>,
     reverbs: Vec<(usize, f32, Reverb)>,
+    duck: f32,
+    follower: f32,
+    follow_attack: f32,
+    follow_release: f32,
     inserts: bool,
     active: bool,
 }
@@ -118,18 +242,48 @@ pub struct Rack {
 impl Rack {
     pub fn new(cfg: &FxCfg, fs: f32, in_ch: usize) -> Self {
         let autotune = cfg.autotune.enabled.then(|| Shifter::autotune(fs, &cfg.autotune));
-        let pitch = cfg.pitch.enabled.then(|| Shifter::pitch(fs, cfg.pitch.semitones));
+        let pitch = cfg.pitch.enabled.then(|| Shifter::voice(fs, cfg.pitch.semitones, cfg.pitch.formant));
         let robot = cfg.robot.enabled.then(|| Robot::new(fs, &cfg.robot));
         let vocoder = cfg.vocoder.enabled.then(|| Vocoder::new(fs, &cfg.vocoder));
         let bass = cfg.bass.enabled.then(|| Bass::new(fs, &cfg.bass));
         let telephone = cfg.telephone.enabled.then(|| Telephone::new(fs, &cfg.telephone));
+        let extras = extras(cfg, fs);
         let spatial = cfg.spatial.enabled.then(|| Spatial::new(fs, &cfg.spatial));
         let chorus = cfg.chorus.enabled.then(|| Chorus::new(fs, &cfg.chorus));
+        let wides = wides(cfg, fs);
         let echo = cfg.echo.enabled.then(|| Echo::new(fs, &cfg.echo));
         let reverbs: Vec<(usize, f32, Reverb)> = cfg.reverbs_enabled().map(|(i, r)| (i, r.mix.clamp(0.0, 1.0), Reverb::new(fs, r))).collect();
-        let inserts = autotune.is_some() || pitch.is_some() || robot.is_some() || vocoder.is_some() || bass.is_some() || telephone.is_some() || spatial.is_some();
-        let active = inserts || chorus.is_some() || echo.is_some() || !reverbs.is_empty();
-        Self { in_ch, out_ch: in_ch.max(2), autotune, pitch, robot, vocoder, bass, telephone, spatial, chorus, echo, reverbs, inserts, active }
+        let inserts = autotune.is_some()
+            || pitch.is_some()
+            || robot.is_some()
+            || vocoder.is_some()
+            || bass.is_some()
+            || telephone.is_some()
+            || !extras.is_empty()
+            || spatial.is_some();
+        let active = inserts || chorus.is_some() || !wides.is_empty() || echo.is_some() || !reverbs.is_empty();
+        Self {
+            in_ch,
+            out_ch: in_ch.max(2),
+            autotune,
+            pitch,
+            robot,
+            vocoder,
+            bass,
+            telephone,
+            extras,
+            spatial,
+            chorus,
+            wides,
+            echo,
+            reverbs,
+            duck: cfg.duck.clamp(0.0, 1.0),
+            follower: 0.0,
+            follow_attack: 1.0 - (-1.0 / (DUCK_ATTACK_MS * 0.001 * fs)).exp(),
+            follow_release: 1.0 - (-1.0 / (DUCK_RELEASE_MS * 0.001 * fs)).exp(),
+            inserts,
+            active,
+        }
     }
 
     pub fn adopt(&mut self, old: &Rack) {
@@ -151,11 +305,21 @@ impl Rack {
         if let (Some(a), Some(b)) = (&mut self.telephone, &old.telephone) {
             a.adopt(b);
         }
+        for (id, e) in self.extras.iter_mut() {
+            if let Some((_, o)) = old.extras.iter().find(|(j, _)| j == id) {
+                e.adopt_any(o.as_any());
+            }
+        }
         if let (Some(a), Some(b)) = (&mut self.spatial, &old.spatial) {
             a.adopt(b);
         }
         if let (Some(a), Some(b)) = (&mut self.chorus, &old.chorus) {
             a.adopt(b);
+        }
+        for (id, w) in self.wides.iter_mut() {
+            if let Some((_, o)) = old.wides.iter().find(|(j, _)| j == id) {
+                w.adopt_any(o.as_any());
+            }
         }
         if let (Some(a), Some(b)) = (&mut self.echo, &old.echo) {
             a.adopt(b);
@@ -165,6 +329,7 @@ impl Rack {
                 rev.adopt(o);
             }
         }
+        self.follower = old.follower;
     }
 
     pub fn tune(&self) -> Option<(f32, f32)> {
@@ -185,6 +350,10 @@ impl Rack {
         }
         for (frame, o) in input.chunks_exact(n).zip(out.chunks_exact_mut(oc)) {
             let (mut l, mut r);
+            let level = (frame.iter().sum::<f32>() / n as f32).abs();
+            let rate = if level > self.follower { self.follow_attack } else { self.follow_release };
+            self.follower += rate * (level - self.follower);
+            let ducked = 1.0 - self.duck * (self.follower / DUCK_FULL_LEVEL).min(1.0);
             if self.inserts {
                 let mut m = frame.iter().sum::<f32>() / n as f32;
                 if let Some(s) = &mut self.autotune {
@@ -205,6 +374,9 @@ impl Rack {
                 if let Some(s) = &mut self.telephone {
                     m = s.process(m);
                 }
+                for (_, e) in self.extras.iter_mut() {
+                    m = e.run(m);
+                }
                 (l, r) = match &mut self.spatial {
                     Some(s) => s.process(m),
                     None => (m, m),
@@ -216,8 +388,13 @@ impl Rack {
             if let Some(c) = &mut self.chorus {
                 (l, r) = c.process(l, r);
             }
+            for (_, w) in self.wides.iter_mut() {
+                (l, r) = w.run(l, r);
+            }
             if let Some(e) = &mut self.echo {
-                (l, r) = e.process(l, r);
+                let (ewl, ewr) = e.process(l, r);
+                l += ewl * ducked;
+                r += ewr * ducked;
             }
             let (mut wl, mut wr) = (0.0, 0.0);
             for (_, mix, rev) in self.reverbs.iter_mut() {
@@ -225,6 +402,8 @@ impl Rack {
                 wl += a * *mix;
                 wr += b * *mix;
             }
+            wl *= ducked;
+            wr *= ducked;
             let dry_mid = 0.5 * (l + r);
             for (c, v) in o.iter_mut().enumerate() {
                 *v = match c {

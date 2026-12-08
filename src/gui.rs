@@ -1,5 +1,6 @@
 use crate::audio::{device_ref, list_inputs, list_outputs, position_of, Engine};
 use crate::config::{Config, DeviceRef};
+use crate::dsp::smart::{register_name, MIC_LABELS};
 use crate::meters::Meters;
 use crate::params::{sections, Section};
 use crate::presets::{self, Preset};
@@ -272,6 +273,46 @@ const NOTE_NAMES: [&str; 12] = ["C", "C sharp", "D", "D sharp", "E", "F", "F sha
 fn note_name(midi: f32) -> String {
     let n = midi.round() as i32;
     format!("{} {}", NOTE_NAMES[n.rem_euclid(12) as usize], n.div_euclid(12) - 1)
+}
+
+fn mix_report(m: &Meters, c: &Config) -> String {
+    let mut out = String::new();
+    if c.smart_mix.enabled {
+        let hz = m.voice_hz.get();
+        if hz > 0.0 {
+            let mic = MIC_LABELS[(m.mic_kind.get().round().max(0.0) as usize).min(MIC_LABELS.len() - 1)];
+            out.push_str(&format!(
+                "
+Smart mix: {} voice (about {hz:.0} Hz), microphone type: {mic}.",
+                register_name(hz)
+            ));
+        } else {
+            out.push_str(
+                "
+Smart mix: listening to your voice and microphone, keep talking for a moment.",
+            );
+        }
+    }
+    if c.resonance.enabled {
+        let (hz, db) = (m.resonance_hz.get(), m.resonance_db.get());
+        if hz < 0.0 {
+            out.push_str(
+                "
+Resonance suppressor: learning your voice, keep talking for a few seconds.",
+            );
+        } else if db < 0.5 {
+            out.push_str(
+                "
+Resonance suppressor: no dirty frequencies found.",
+            );
+        } else {
+            out.push_str(&format!(
+                "
+Resonance suppressor: cutting {hz:.0} Hz by {db:.1} dB."
+            ));
+        }
+    }
+    out
 }
 
 fn tune_report(m: &Meters, enabled: bool) -> String {
@@ -1007,9 +1048,9 @@ impl App {
         let preset = if s.cfg.preset.is_empty() { "custom settings".to_string() } else { s.cfg.preset.clone() };
         let mut text = format!("{state}{bypass}\r\nPreset: {preset}.\r\n{}", self.update_text());
         if s.engine.is_some() {
-            let tone_text = format!("{}{}", tone_report(m, s.cfg.auto_tone.enabled), tune_report(m, s.cfg.fx.autotune.enabled));
+            let tone_text = format!("{}{}{}", tone_report(m, s.cfg.auto_tone.enabled), mix_report(m, &s.cfg), tune_report(m, s.cfg.fx.autotune.enabled));
             text.push_str(&format!(
-                "\r\nInput level {:.0} dB, output level {:.0} dB.\r\nVoice detected: {} ({:.0} percent). Gate {}. Breath and mouth noise reducer {}. Background noise reduced by {:.1} dB. {}\r\n{}\r\nReductions: pop filter {:.1} dB, dynamic EQ {:.1} dB, peak compressor {:.1} dB, opto compressor {:.1} dB, multiband {:.1} dB, mastering multiband {:.1} dB, background noise guard {:.1} dB, limiter {:.1} dB. Leveler gain {:+.1} dB.\r\nBuffer {:.0} ms. Audio glitches since start: {}.",
+                "\r\nInput level {:.0} dB, output level {:.0} dB.\r\nVoice detected: {} ({:.0} percent). Gate {}. Breath and mouth noise reducer {}. Background noise reduced by {:.1} dB. {}\r\n{}\r\nReductions: pop filter {:.1} dB, dynamic EQ {:.1} dB, peak compressor {:.1} dB, opto compressor {:.1} dB, multiband {:.1} dB, mastering multiband {:.1} dB, background noise guard {:.1} dB, limiter {:.1} dB, de-esser {:.1} dB, clipper {:.1} dB. Leveler gain {:+.1} dB, auto master gain {:+.1} dB.\r\nBuffer {:.0} ms. Audio glitches since start: {}.",
                 m.input_db.get().max(-99.0),
                 m.output_db.get().max(-99.0),
                 if m.vad.get() > 0.5 { "yes" } else { "no" },
@@ -1027,7 +1068,10 @@ impl App {
                 m.master_gr.get(),
                 m.guard_gr.get(),
                 m.limiter_gr.get(),
+                m.deess_gr.get(),
+                m.clip_gr.get(),
                 m.leveler_db.get(),
+                m.master_gain_db.get(),
                 m.buffer_ms.get(),
                 m.xruns.load(Ordering::Relaxed),
             ));

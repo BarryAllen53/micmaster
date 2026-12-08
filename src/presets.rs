@@ -32,6 +32,10 @@ fn natural(c: &mut Config) {
     c.multiband.enabled = false;
     c.master_multiband.enabled = false;
     c.auto_tone.strength = 0.4;
+    c.smart_mix.strength = 0.5;
+    c.resonance.depth = 0.4;
+    c.de_esser.max_reduction_db = 5.0;
+    c.auto_master.max_gain_db = 3.0;
     for b in c.eq_tone.iter_mut().take(3) {
         b.gain_db *= 0.5;
     }
@@ -45,6 +49,8 @@ fn broadcast(c: &mut Config) {
     c.opto.mix = 0.9;
     c.exciter.mix = 0.2;
     c.saturation.mix = 0.25;
+    c.de_esser.max_reduction_db = 12.0;
+    c.auto_master.target_db = -17.0;
     let gains = [3.0, 4.0, 4.0];
     for (b, g) in c.eq_tone.iter_mut().zip(gains) {
         b.gain_db = g;
@@ -58,6 +64,7 @@ fn headset(c: &mut Config) {
     c.gate.ignore_quieter_db = 15.0;
     c.noise_guard.max_reduction_db = 20.0;
     c.exciter.mix = 0.08;
+    c.smart_mix.mic_type = 1;
 }
 
 fn noisy_room(c: &mut Config) {
@@ -81,6 +88,11 @@ fn clean(c: &mut Config) {
     c.exciter.enabled = false;
     c.saturation.enabled = false;
     c.master_multiband.enabled = false;
+    c.smart_mix.enabled = false;
+    c.resonance.enabled = false;
+    c.de_esser.enabled = false;
+    c.auto_master.enabled = false;
+    c.clipper.enabled = false;
     for b in c.eq_corrective.iter_mut().chain(c.eq_tone.iter_mut()).chain(c.eq_master.iter_mut()) {
         b.enabled = false;
     }

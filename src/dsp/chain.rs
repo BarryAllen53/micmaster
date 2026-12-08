@@ -1,17 +1,22 @@
 use super::autotone::AutoTone;
 use super::breath::BreathReducer;
+use super::clipper::Clipper;
+use super::deesser::DeEsser;
 use super::dynamics::{Compressor, Gate, Leveler, Limiter};
 use super::dyneq::DynamicEq;
 use super::exciter::Exciter;
 use super::filters::{Biquad, Equalizer};
 use super::fx::Rack;
+use super::master::AutoMaster;
 use super::multiband::Multiband;
 use super::noiseguard::NoiseGuard;
 use super::noisereduction::NoiseReducer;
 use super::opto::OptoCompressor;
 use super::popfilter::PopFilter;
 use super::resampler::Resampler;
+use super::resonance::Resonance;
 use super::saturation::Saturator;
+use super::smart::SmartMix;
 use super::{db_to_lin, lin_to_db, peak, scale};
 use crate::config::Config;
 use crate::meters::Meters;
@@ -209,6 +214,8 @@ struct Stats {
     dyn_gr: f32,
     opto_gr: f32,
     master_gr: f32,
+    deess_gr: f32,
+    clip_gr: f32,
     breath_active: bool,
 }
 
@@ -244,17 +251,22 @@ pub struct Chain {
     breath: BreathReducer,
     leveler: Leveler,
     eq_corrective: Equalizer,
+    smart: SmartMix,
+    resonance: Resonance,
     auto_tone: AutoTone,
     dynamic_eq: DynamicEq,
     compressor: Compressor,
     opto: OptoCompressor,
     eq_tone: Equalizer,
     multiband: Multiband,
+    de_esser: DeEsser,
     exciter: Exciter,
     saturator: Saturator,
     eq_master: Equalizer,
     master_multiband: Multiband,
+    auto_master: AutoMaster,
     guard: NoiseGuard,
+    clipper: Clipper,
     limiter: Limiter,
 }
 
@@ -271,17 +283,22 @@ impl Chain {
             breath: BreathReducer::new(fs, &cfg.breath),
             leveler: Leveler::new(fs, &cfg.leveler),
             eq_corrective: Equalizer::new(fs, &cfg.eq_corrective, n),
+            smart: SmartMix::new(fs, &cfg.smart_mix, n, cfg.input_device.as_ref().map_or("", |d| d.name.as_str())),
+            resonance: Resonance::new(fs, &cfg.resonance, n),
             auto_tone: AutoTone::new(fs, &cfg.auto_tone, n),
             dynamic_eq: DynamicEq::new(fs, &cfg.dynamic_eq, n),
             compressor: Compressor::new(fs, &cfg.compressor),
             opto: OptoCompressor::new(fs, &cfg.opto),
             eq_tone: Equalizer::new(fs, &cfg.eq_tone, n),
             multiband: Multiband::new(fs, &cfg.multiband, n),
+            de_esser: DeEsser::new(fs, &cfg.de_esser, n),
             exciter: Exciter::new(fs, &cfg.exciter, n),
             saturator: Saturator::new(fs, &cfg.saturation, n),
             eq_master: Equalizer::new(fs, &cfg.eq_master, n),
             master_multiband: Multiband::mastering(fs, &cfg.master_multiband, n),
+            auto_master: AutoMaster::new(fs, &cfg.auto_master, n),
             guard: NoiseGuard::new(fs, &cfg.noise_guard, n),
+            clipper: Clipper::new(&cfg.clipper),
             limiter: Limiter::new(fs, &cfg.limiter, n),
         }
     }
@@ -293,11 +310,21 @@ impl Chain {
         self.guard.adopt(&old.guard);
         self.leveler.adopt(&old.leveler);
         self.auto_tone.adopt(&old.auto_tone);
+        self.smart.adopt(&old.smart);
+        self.resonance.adopt(&old.resonance);
+        self.de_esser.adopt(&old.de_esser);
+        self.auto_master.adopt(&old.auto_master);
     }
 
     fn process(&mut self, buf: &mut [f32], vad: f32) -> Stats {
         let mut st = Stats::default();
         self.auto_tone.update();
+        self.smart.update();
+        self.resonance.set_depth_scale(self.smart.resonance_scale());
+        if self.de_esser.follow() {
+            self.de_esser.retune(self.smart.deess_hz());
+        }
+        self.auto_master.update(self.smart.register());
         let vad = self.lookahead.push(buf, vad);
         for s in buf.chunks_exact_mut(self.channels) {
             self.noise.process(s, vad);
@@ -308,7 +335,10 @@ impl Chain {
             st.breath_active |= self.breath.active;
             self.leveler.process(s, self.gate.open && vad > 0.8);
             self.eq_corrective.process(s);
-            self.auto_tone.process(s, self.gate.open && vad > 0.6);
+            let speaking = self.gate.open && vad > 0.6;
+            self.smart.process(s, speaking, !self.gate.open && vad < 0.3);
+            self.resonance.process(s, speaking);
+            self.auto_tone.process(s, speaking);
             self.dynamic_eq.process(s);
             st.dyn_gr = st.dyn_gr.max(self.dynamic_eq.max_reduction_db);
             self.compressor.process(s);
@@ -318,14 +348,19 @@ impl Chain {
             self.eq_tone.process(s);
             self.multiband.process(s);
             st.mb_gr = st.mb_gr.max(self.multiband.max_reduction_db());
+            self.de_esser.process(s);
+            st.deess_gr = st.deess_gr.max(self.de_esser.reduction_db);
             self.exciter.process(s);
             self.saturator.process(s);
             self.eq_master.process(s);
             self.master_multiband.process(s);
             st.master_gr = st.master_gr.max(self.master_multiband.max_reduction_db());
+            self.auto_master.process(s, speaking);
             self.guard.process(s, self.gate.open, vad > 0.5);
             st.guard_gr = st.guard_gr.max(self.guard.reduction_db);
             scale(s, self.output_gain);
+            self.clipper.process(s);
+            st.clip_gr = st.clip_gr.max(self.clipper.reduction_db);
             self.limiter.process(s);
             st.lim_gr = st.lim_gr.max(self.limiter.gain_reduction_db);
             for v in s.iter_mut() {
@@ -540,6 +575,13 @@ impl Processor {
         m.dynamic_eq_gr.set(st.dyn_gr);
         m.opto_gr.set(st.opto_gr);
         m.master_gr.set(st.master_gr);
+        m.deess_gr.set(st.deess_gr);
+        m.clip_gr.set(st.clip_gr);
+        m.master_gain_db.set(self.chain.auto_master.gain_db);
+        m.voice_hz.set(self.chain.smart.f0());
+        m.mic_kind.set(self.chain.smart.mic().index() as f32);
+        m.resonance_hz.set(if self.chain.resonance.learned() { self.chain.resonance.worst_hz } else { -1.0 });
+        m.resonance_db.set(self.chain.resonance.worst_db);
         let tone = &self.chain.auto_tone;
         m.tone_active.set(if tone.is_measuring() { 1.0 } else { 0.0 });
         let (detected, target) = self.rack.tune().unwrap_or((0.0, 0.0));

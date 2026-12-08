@@ -212,6 +212,6 @@ impl Echo {
             self.left.push(l + fl);
             self.right.push(r + fr);
         }
-        (l + el * self.mix, r + er * self.mix)
+        (el * self.mix, er * self.mix)
     }
 }
