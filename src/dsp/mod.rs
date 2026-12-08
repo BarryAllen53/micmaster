@@ -6,6 +6,7 @@ pub mod dyneq;
 pub mod exciter;
 pub mod fft;
 pub mod filters;
+pub mod fx;
 pub mod multiband;
 pub mod noiseguard;
 pub mod noisereduction;

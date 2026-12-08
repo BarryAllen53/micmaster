@@ -1,4 +1,5 @@
-use crate::config::{ChannelMode, CompressorCfg, Config, DynBand, EqBand, EqKind};
+use crate::config::{ChannelMode, CompressorCfg, Config, DynBand, EqBand, EqKind, FxCfg, ReverbCfg, REVERB_PRESETS};
+use crate::dsp::fx::SCALE_NAMES;
 
 type Getter = Box<dyn Fn(&Config) -> f32>;
 type Setter = Box<dyn Fn(&mut Config, f32)>;
@@ -27,11 +28,16 @@ pub struct Section {
     pub name: String,
     pub toggle: Option<Toggle>,
     pub params: Vec<Param>,
+    pub fx: bool,
     reset: Box<dyn Fn(&mut Config)>,
 }
 
 const ON_OFF: &[&str] = &["Off", "On"];
 const EQ_TYPES: &[&str] = &["Peak", "Low shelf", "High shelf", "Low pass", "High pass"];
+const NOTES: &[&str] = &["C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G sharp", "A", "A sharp", "B"];
+const VOCODER_CARRIERS: &[&str] = &["Sawtooth (robot choir)", "Square (hollow)", "Major chord", "Minor chord", "Noise (whisper)"];
+const SPIN_DIRECTIONS: &[&str] = &["Clockwise", "Counter-clockwise", "Back and forth, left to right"];
+const TELEPHONE_STYLES: &[&str] = &["Telephone", "AM radio", "Megaphone", "Walkie-talkie"];
 const CHANNELS: &[&str] = &[
     "Automatic (all channels of the microphone)",
     "Mono (all channels mixed)",
@@ -171,7 +177,12 @@ impl Param {
 
 impl Section {
     fn new(name: &str, params: Vec<Param>, reset: Box<dyn Fn(&mut Config)>) -> Self {
-        Self { name: name.to_string(), toggle: None, params, reset }
+        Self { name: name.to_string(), toggle: None, params, fx: false, reset }
+    }
+
+    fn fx(mut self) -> Self {
+        self.fx = true;
+        self
     }
 
     fn toggle(mut self, get: FlagGetter, set: FlagSetter) -> Self {
@@ -332,6 +343,169 @@ fn eq_sections(title: &str, list: fn(&Config) -> &Vec<EqBand>, list_mut: fn(&mut
                 .toggle(Box::new(move |c| band(c).enabled), Box::new(move |c, on| edit(c, &|b| b.enabled = on)))
         })
         .collect()
+}
+
+fn percent(name: &str, get: fn(&Config) -> f32, set: fn(&mut Config, f32)) -> Param {
+    Param::number(name, 0.0, 100.0, "percent", 0, Box::new(move |c| get(c) * 100.0), Box::new(move |c, v| set(c, v / 100.0)))
+}
+
+fn reverb_sections(cfg: &Config) -> Vec<Section> {
+    (0..cfg.fx.reverbs.len())
+        .map(|i| {
+            let get = move |c: &Config| c.fx.reverbs.get(i).cloned().unwrap_or_default();
+            let edit = move |c: &mut Config, f: &dyn Fn(&mut ReverbCfg)| {
+                if let Some(r) = c.fx.reverbs.get_mut(i) {
+                    f(r);
+                }
+            };
+            let params = vec![
+                Param::number("Level", 0.0, 100.0, "percent", 0, Box::new(move |c| get(c).mix * 100.0), Box::new(move |c, v| edit(c, &|r| r.mix = v / 100.0))),
+                Param::number("Decay time", 0.1, 20.0, "seconds", 1, Box::new(move |c| get(c).decay_s), Box::new(move |c, v| edit(c, &|r| r.decay_s = v))),
+                Param::number("Room size", 0.2, 3.0, "times", 2, Box::new(move |c| get(c).size), Box::new(move |c, v| edit(c, &|r| r.size = v))),
+                Param::number(
+                    "Darkness (lower removes more treble from the tail)",
+                    500.0,
+                    20000.0,
+                    "Hz",
+                    0,
+                    Box::new(move |c| get(c).damping_hz),
+                    Box::new(move |c, v| edit(c, &|r| r.damping_hz = v)),
+                ),
+                Param::number("Pre-delay", 0.0, 250.0, "ms", 0, Box::new(move |c| get(c).predelay_ms), Box::new(move |c, v| edit(c, &|r| r.predelay_ms = v))),
+            ];
+            let defaults = move |c: &mut Config| {
+                let d = FxCfg::default().reverbs.get(i).cloned().unwrap_or_default();
+                edit(c, &|r| *r = d.clone());
+            };
+            let title = format!("FX reverb: {}", REVERB_PRESETS.get(i).map_or("Custom", |p| p.0));
+            Section::new(&title, params, Box::new(defaults)).toggle(Box::new(move |c| get(c).enabled), Box::new(move |c, on| edit(c, &|r| r.enabled = on))).fx()
+        })
+        .collect()
+}
+
+fn fx_sections(cfg: &Config) -> Vec<Section> {
+    let mut out = vec![
+        toggle!(
+            Section::new(
+                "FX autotune (pitch correction)",
+                vec![
+                    Param::choice("Key", NOTES, Box::new(|c| c.fx.autotune.key as f32), Box::new(|c, v| c.fx.autotune.key = v.round() as u8)),
+                    Param::choice("Scale", SCALE_NAMES, Box::new(|c| c.fx.autotune.scale as f32), Box::new(|c, v| c.fx.autotune.scale = v.round() as u8)),
+                    percent("Correction amount", |c| c.fx.autotune.strength, |c, v| c.fx.autotune.strength = v),
+                    num!("Retune speed (0 is instant and robotic, higher is more natural)", 0.0, 1000.0, "ms", 0, |c| c.fx.autotune.retune_ms),
+                    percent("Humanize (how much of your natural vibrato and drift is kept)", |c| c.fx.autotune.humanize, |c, v| c.fx.autotune.humanize = v),
+                    num!("Transpose after correction", -12.0, 12.0, "semitones", 1, |c| c.fx.autotune.transpose),
+                ],
+                Box::new(|c| c.fx.autotune = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.autotune.enabled
+        ),
+        toggle!(
+            Section::new("FX pitch shifter (deeper or higher voice)", vec![num!("Shift", -12.0, 12.0, "semitones", 1, |c| c.fx.pitch.semitones)], Box::new(|c| c.fx.pitch = Default::default())).fx(),
+            |c| c.fx.pitch.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX bass boost",
+                vec![
+                    num!("Bass level", 0.0, 24.0, "dB", 1, |c| c.fx.bass.level_db),
+                    num!("Bass frequency", 30.0, 400.0, "Hz", 0, |c| c.fx.bass.frequency),
+                    percent("Harmonics (makes bass audible on small speakers)", |c| c.fx.bass.harmonics, |c, v| c.fx.bass.harmonics = v),
+                ],
+                Box::new(|c| c.fx.bass = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.bass.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX 8D audio (voice circles around your head, microphone is made mono)",
+                vec![
+                    num!("Time for one full turn", 1.0, 60.0, "seconds", 1, |c| c.fx.spatial.period_s),
+                    Param::choice("Movement", SPIN_DIRECTIONS, Box::new(|c| c.fx.spatial.direction as f32), Box::new(|c, v| c.fx.spatial.direction = v.round() as u8)),
+                    percent("Width of the movement", |c| c.fx.spatial.depth, |c, v| c.fx.spatial.depth = v),
+                    percent("Front and back effect (voice gets duller behind you)", |c| c.fx.spatial.front_back, |c, v| c.fx.spatial.front_back = v),
+                ],
+                Box::new(|c| c.fx.spatial = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.spatial.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX robot voice",
+                vec![
+                    num!("Ring modulator frequency", 10.0, 1000.0, "Hz", 0, |c| c.fx.robot.carrier_hz),
+                    percent("Ring modulator depth", |c| c.fx.robot.depth, |c, v| c.fx.robot.depth = v),
+                    percent("Metallic ringing", |c| c.fx.robot.metallic, |c, v| c.fx.robot.metallic = v),
+                    percent("Mix", |c| c.fx.robot.mix, |c, v| c.fx.robot.mix = v),
+                ],
+                Box::new(|c| c.fx.robot = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.robot.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX vocoder (your voice plays a synthesizer)",
+                vec![
+                    Param::choice("Synthesizer sound", VOCODER_CARRIERS, Box::new(|c| c.fx.vocoder.carrier as f32), Box::new(|c, v| c.fx.vocoder.carrier = v.round() as u8)),
+                    Param::choice("Note", NOTES, Box::new(|c| c.fx.vocoder.key as f32), Box::new(|c, v| c.fx.vocoder.key = v.round() as u8)),
+                    num!("Octave", 1.0, 5.0, "", 0, |c| c.fx.vocoder.octave),
+                    percent("Clarity (keeps consonants understandable)", |c| c.fx.vocoder.clarity, |c, v| c.fx.vocoder.clarity = v),
+                    num!("Level", -24.0, 24.0, "dB", 1, |c| c.fx.vocoder.level_db),
+                    percent("Mix", |c| c.fx.vocoder.mix, |c, v| c.fx.vocoder.mix = v),
+                ],
+                Box::new(|c| c.fx.vocoder = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.vocoder.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX telephone and radio",
+                vec![
+                    Param::choice("Style", TELEPHONE_STYLES, Box::new(|c| c.fx.telephone.style as f32), Box::new(|c, v| c.fx.telephone.style = v.round() as u8)),
+                    percent("Distortion", |c| c.fx.telephone.drive, |c, v| c.fx.telephone.drive = v),
+                    percent("Mix", |c| c.fx.telephone.mix, |c, v| c.fx.telephone.mix = v),
+                ],
+                Box::new(|c| c.fx.telephone = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.telephone.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX chorus (thicker, doubled voice)",
+                vec![
+                    num!("Speed", 0.05, 8.0, "Hz", 2, |c| c.fx.chorus.rate_hz),
+                    num!("Depth", 0.1, 15.0, "ms", 1, |c| c.fx.chorus.depth_ms),
+                    percent("Mix", |c| c.fx.chorus.mix, |c, v| c.fx.chorus.mix = v),
+                ],
+                Box::new(|c| c.fx.chorus = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.chorus.enabled
+        ),
+        toggle!(
+            Section::new(
+                "FX echo",
+                vec![
+                    num!("Time between echoes", 20.0, 2000.0, "ms", 0, |c| c.fx.echo.time_ms),
+                    percent("Repeats", |c| c.fx.echo.feedback, |c, v| c.fx.echo.feedback = v),
+                    num!("Darkness of repeats (lower is darker)", 500.0, 20000.0, "Hz", 0, |c| c.fx.echo.tone_hz),
+                    percent("Level", |c| c.fx.echo.mix, |c, v| c.fx.echo.mix = v),
+                    flag!("Bounce between left and right", |c| c.fx.echo.ping_pong),
+                ],
+                Box::new(|c| c.fx.echo = Default::default()),
+            )
+            .fx(),
+            |c| c.fx.echo.enabled
+        ),
+    ];
+    out.extend(reverb_sections(cfg));
+    out
 }
 
 pub fn sections(cfg: &Config) -> Vec<Section> {
@@ -576,5 +750,6 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
         ),
         |c| c.limiter.enabled
     ));
+    out.extend(fx_sections(cfg));
     out
 }

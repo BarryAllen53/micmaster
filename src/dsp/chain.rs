@@ -4,6 +4,7 @@ use super::dynamics::{Compressor, Gate, Leveler, Limiter};
 use super::dyneq::DynamicEq;
 use super::exciter::Exciter;
 use super::filters::{Biquad, Equalizer};
+use super::fx::Rack;
 use super::multiband::Multiband;
 use super::noiseguard::NoiseGuard;
 use super::noisereduction::NoiseReducer;
@@ -24,6 +25,8 @@ pub const DENOISE_RATE: f32 = 48000.0;
 const PCM_SCALE: f32 = 32768.0;
 const RETIRED_CAPACITY: usize = 16;
 const LOOKAHEAD_SECONDS: f32 = 0.03;
+const WARMUP_SECONDS: f32 = 0.4;
+const FADE_IN_SECONDS: f32 = 0.08;
 
 pub struct FrontSettings {
     input_gain: f32,
@@ -340,14 +343,15 @@ impl Chain {
 pub struct UpdateSlot {
     fs: f32,
     channels: usize,
-    pending: Option<(FrontSettings, Box<Chain>)>,
+    pending: Option<(FrontSettings, Box<Chain>, Box<Rack>)>,
     retired: Vec<Chain>,
+    retired_racks: Vec<Box<Rack>>,
 }
 
 pub type SharedUpdates = Arc<Mutex<UpdateSlot>>;
 
 pub fn new_update_slot(fs: f32, channels: usize) -> SharedUpdates {
-    Arc::new(Mutex::new(UpdateSlot { fs, channels, pending: None, retired: Vec::with_capacity(RETIRED_CAPACITY) }))
+    Arc::new(Mutex::new(UpdateSlot { fs, channels, pending: None, retired: Vec::with_capacity(RETIRED_CAPACITY), retired_racks: Vec::with_capacity(RETIRED_CAPACITY) }))
 }
 
 pub fn submit_update(slot: &SharedUpdates, cfg: &Config) {
@@ -355,12 +359,13 @@ pub fn submit_update(slot: &SharedUpdates, cfg: &Config) {
         let s = slot.lock().unwrap_or_else(|e| e.into_inner());
         (s.fs, s.channels)
     };
-    let next = (FrontSettings::new(cfg, fs, channels), Box::new(Chain::new(cfg, fs, channels)));
+    let next = (FrontSettings::new(cfg, fs, channels), Box::new(Chain::new(cfg, fs, channels)), Box::new(Rack::new(&cfg.fx, fs, channels)));
     let _garbage = {
         let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
         let stale = s.pending.replace(next);
         let retired = std::mem::replace(&mut s.retired, Vec::with_capacity(RETIRED_CAPACITY));
-        (stale, retired)
+        let retired_racks = std::mem::replace(&mut s.retired_racks, Vec::with_capacity(RETIRED_CAPACITY));
+        (stale, retired, retired_racks)
     };
 }
 
@@ -370,6 +375,15 @@ pub struct Processor {
     chain: Box<Chain>,
     fading: Option<Box<Chain>>,
     finished: Option<Box<Chain>>,
+    rack: Box<Rack>,
+    rack_fading: Option<Box<Rack>>,
+    rack_finished: Option<Box<Rack>>,
+    out_channels: usize,
+    chain_out: Vec<f32>,
+    rack_old: Vec<f32>,
+    age: usize,
+    warmup: usize,
+    fade_in: usize,
     raw: Vec<f32>,
     old_out: Vec<f32>,
     updates: SharedUpdates,
@@ -389,6 +403,15 @@ impl Processor {
             chain: Box::new(Chain::new(cfg, fs, channels)),
             fading: None,
             finished: None,
+            rack: Box::new(Rack::new(&cfg.fx, fs, channels)),
+            rack_fading: None,
+            rack_finished: None,
+            out_channels: channels.max(2),
+            chain_out: vec![0.0; FRAME * channels],
+            rack_old: vec![0.0; FRAME * channels.max(2)],
+            age: 0,
+            warmup: (WARMUP_SECONDS * fs) as usize,
+            fade_in: (FADE_IN_SECONDS * fs) as usize,
             raw: vec![0.0; FRAME * channels],
             old_out: vec![0.0; FRAME * channels],
             updates,
@@ -408,16 +431,71 @@ impl Processor {
                 self.finished = Some(done);
             }
         }
-        if self.fading.is_none() && self.finished.is_none() {
-            if let Some((front, mut chain)) = slot.pending.take() {
+        if let Some(done) = self.rack_finished.take() {
+            if slot.retired_racks.len() < slot.retired_racks.capacity() {
+                slot.retired_racks.push(done);
+            } else {
+                self.rack_finished = Some(done);
+            }
+        }
+        if self.fading.is_none() && self.finished.is_none() && self.rack_fading.is_none() && self.rack_finished.is_none() {
+            if let Some((front, mut chain, mut rack)) = slot.pending.take() {
                 self.front.apply(front);
                 chain.adopt_state(&self.chain);
+                rack.adopt(&self.rack);
                 self.fading = Some(std::mem::replace(&mut self.chain, chain));
+                self.rack_fading = Some(std::mem::replace(&mut self.rack, rack));
             }
         }
     }
 
-    pub fn process(&mut self, buf: &mut [f32]) {
+    fn mix_rack(&mut self, buf: &[f32], out: &mut [f32], bypassed: bool) {
+        if bypassed {
+            let c = self.channels;
+            for (frame, o) in buf.chunks_exact(c).zip(out.chunks_exact_mut(self.out_channels)) {
+                o[..c].copy_from_slice(frame);
+                if c == 1 {
+                    o[1] = frame[0];
+                }
+            }
+            self.rack_finished = self.rack_fading.take();
+            return;
+        }
+        self.chain_out.copy_from_slice(buf);
+        self.rack.process(&self.chain_out, out);
+        if let Some(old) = self.rack_fading.as_mut() {
+            old.process(&self.chain_out, &mut self.rack_old);
+            let oc = self.out_channels;
+            for (t, (frame, old_frame)) in out.chunks_exact_mut(oc).zip(self.rack_old.chunks_exact(oc)).enumerate() {
+                let w = (t as f32 + 0.5) / FRAME as f32;
+                for (v, o) in frame.iter_mut().zip(old_frame) {
+                    *v = o + (*v - o) * w;
+                }
+            }
+            self.rack_finished = self.rack_fading.take();
+        }
+    }
+
+    fn warm_up(&mut self, out: &mut [f32]) {
+        let end = self.warmup + self.fade_in;
+        if self.age >= end {
+            return;
+        }
+        let oc = self.out_channels;
+        for frame in out.chunks_exact_mut(oc) {
+            let gain = if self.age < self.warmup {
+                0.0
+            } else {
+                (self.age - self.warmup) as f32 / self.fade_in as f32
+            };
+            self.age += 1;
+            for v in frame.iter_mut() {
+                *v *= gain;
+            }
+        }
+    }
+
+    pub fn process(&mut self, buf: &mut [f32], out: &mut [f32]) {
         self.poll_updates();
         self.raw.copy_from_slice(buf);
         let in_peak = peak(buf);
@@ -441,10 +519,13 @@ impl Processor {
             None => self.chain.process(buf, vad),
         };
 
-        if self.bypass.load(Ordering::Relaxed) {
+        let bypassed = self.bypass.load(Ordering::Relaxed);
+        if bypassed {
             buf.copy_from_slice(&self.raw);
             st.out_peak = in_peak;
         }
+        self.mix_rack(buf, out, bypassed);
+        self.warm_up(out);
 
         let m = &self.meters;
         m.input_db.set(lin_to_db(in_peak));
@@ -465,6 +546,9 @@ impl Processor {
         m.master_gr.set(st.master_gr);
         let tone = &self.chain.auto_tone;
         m.tone_active.set(if tone.is_measuring() { 1.0 } else { 0.0 });
+        let (detected, target) = self.rack.tune().unwrap_or((0.0, 0.0));
+        m.tune_detected.set(detected);
+        m.tune_target.set(target);
         for i in 0..4 {
             m.tone_detected[i].set(tone.detected_db(i));
             m.tone_correction[i].set(tone.corrections_db[i]);

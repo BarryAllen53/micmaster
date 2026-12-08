@@ -37,6 +37,8 @@ pub struct Meters {
     pub tone_detected: [AtomicF32; 4],
     pub tone_correction: [AtomicF32; 4],
     pub tone_active: AtomicF32,
+    pub tune_detected: AtomicF32,
+    pub tune_target: AtomicF32,
     pub xruns: AtomicU64,
 }
 
@@ -63,6 +65,8 @@ impl Meters {
             tone_detected: std::array::from_fn(|_| AtomicF32::new(0.0)),
             tone_correction: std::array::from_fn(|_| AtomicF32::new(0.0)),
             tone_active: AtomicF32::new(0.0),
+            tune_detected: AtomicF32::new(0.0),
+            tune_target: AtomicF32::new(0.0),
             xruns: AtomicU64::new(0),
         }
     }

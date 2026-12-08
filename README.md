@@ -21,6 +21,7 @@ The whole interface is built from standard Windows controls, so it works with sc
 - **Presets:** six built-in presets and your own saved presets, available from the window and the notification area menu.
 - **Live changes:** effect settings apply instantly without dropouts and are saved automatically.
 - **Automatic updates:** new releases are downloaded from GitHub in the background, checked and installed inside the program, without opening a browser.
+- **Creative effects (FX):** autotune, pitch shifter, bass boost, 8D audio, robot voice, vocoder, telephone and radio, chorus, echo and eight reverbs, in a separate list. Switch on as many as you like at once.
 - **Live status:** input and output levels, voice detection, gate state, detected tone and the reduction of every effect, readable as text.
 
 ## Signal chain
@@ -47,6 +48,26 @@ The whole interface is built from standard Windows controls, so it works with sc
 20. Output gain and limiter
 
 The chain adds about 40 ms of delay on top of the audio buffer, most of it from the voice detection lookahead that keeps word beginnings from being cut.
+
+## Creative effects (FX)
+
+The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick an effect there, switch it on with **Effect enabled** and change its settings in the list below, exactly like the processing effects. Several effects can be on together. They run after the limiter, in this order:
+
+1. Autotune, pitch shifter, robot voice, vocoder, bass boost, telephone and radio
+2. 8D audio
+3. Chorus and echo
+4. Reverbs, mixed in parallel
+
+The first group works on the microphone mixed to mono. When no effect from the first two groups is on, a stereo microphone keeps its stereo image. A short soft limiter after the effects keeps the sound below full scale.
+
+- **Autotune** corrects the pitch you sing to the nearest note of the chosen key and scale. *Correction amount* sets how far toward the note it goes, *retune speed* how fast (0 is instant and robotic), *humanize* how much of your natural vibrato is kept. It tracks one voice at a time and adds about 36 ms of delay while it is on.
+- **Pitch shifter** makes the voice deeper or higher by up to an octave.
+- **Bass boost** raises the low end by 0 to 24 dB at a frequency you choose, with optional harmonics so the bass stays audible on small speakers.
+- **8D audio** turns the voice around your head. Use headphones. Choose the time for one turn, the direction or back and forth movement, the width and the front and back effect.
+- **Robot voice** is a ring modulator with metallic ringing. **Vocoder** lets your voice play a synthesizer: sawtooth, square, major or minor chord, or noise for a whisper.
+- **Reverbs:** vocal reverb, small room, bathroom, bright plate, concert hall, cathedral, cave and canyon. Each has its own level, decay time, room size, darkness and pre-delay.
+
+Effect settings are stored in presets together with everything else.
 
 ## Channels and quality
 

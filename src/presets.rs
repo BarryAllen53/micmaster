@@ -132,7 +132,9 @@ pub fn load(dir: &Path, name: &str, current: &Config) -> Result<Config> {
         None => {
             let path = file_for(dir, name);
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading preset {}", path.display()))?;
-            serde_json::from_str(&text).with_context(|| format!("preset {name} is damaged"))?
+            let mut stored: Config = serde_json::from_str(&text).with_context(|| format!("preset {name} is damaged"))?;
+            stored.fx.normalize();
+            stored
         }
     };
     keep_personal(current, &mut next);

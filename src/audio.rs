@@ -108,6 +108,7 @@ struct InputSide {
     mapping: Mapping,
     device_frame: Vec<f32>,
     buf: Vec<f32>,
+    out: Vec<f32>,
     filled: usize,
     processor: Processor,
     producer: HeapProd<f32>,
@@ -130,8 +131,8 @@ impl InputSide {
             self.filled += 1;
             if self.filled == FRAME {
                 self.filled = 0;
-                self.processor.process(&mut self.buf);
-                self.producer.push_slice(&self.buf);
+                self.processor.process(&mut self.buf, &mut self.out);
+                self.producer.push_slice(&self.out);
             }
         }
     }
@@ -274,8 +275,9 @@ impl Engine {
         }
         let in_mapping = Mapping::for_input(cfg.channels, in_sup.channels() as usize);
         let channels = in_mapping.to;
+        let out_channels_chain = channels.max(2);
         let rate = in_sup.sample_rate();
-        let out_sup = best_output(&output, rate, channels as u16)?;
+        let out_sup = best_output(&output, rate, out_channels_chain as u16)?;
         if out_sup.channels() == 0 {
             bail!("the output device reports zero channels");
         }
@@ -285,7 +287,7 @@ impl Engine {
         let out_rate = out_cfg.sample_rate as f32;
 
         let target = (cfg.buffer_ms.clamp(5.0, 500.0) * 0.001 * fs).max(FRAME as f32);
-        let ring = HeapRb::<f32>::new(((target as usize) * 8 + FRAME * 8) * channels);
+        let ring = HeapRb::<f32>::new(((target as usize) * 8 + FRAME * 8) * out_channels_chain);
         let (producer, consumer) = ring.split();
         let fault: Fault = Arc::new(Mutex::new(None));
         let updates = new_update_slot(fs, channels);
@@ -293,6 +295,7 @@ impl Engine {
         let input_side = InputSide {
             device_frame: vec![0.0; in_mapping.from],
             buf: vec![0.0; FRAME * channels],
+            out: vec![0.0; FRAME * out_channels_chain],
             filled: 0,
             processor: Processor::new(cfg, updates.clone(), meters.clone(), bypass),
             producer,
@@ -300,16 +303,16 @@ impl Engine {
         };
         let out_channels = out_cfg.channels as usize;
         let output_side = OutputSide {
-            resampler: Resampler::new(fs, out_rate, channels),
+            resampler: Resampler::new(fs, out_rate, out_channels_chain),
             base_step: (fs / out_rate) as f64,
             consumer,
-            channels,
+            channels: out_channels_chain,
             target,
             fill_avg: 0.0,
             primed: false,
-            last: vec![0.0; channels],
-            frame: vec![0.0; channels],
-            mapping: Mapping::new(channels, out_channels),
+            last: vec![0.0; out_channels_chain],
+            frame: vec![0.0; out_channels_chain],
+            mapping: Mapping::new(out_channels_chain, out_channels),
             mapped: vec![0.0; out_channels],
             rate: fs,
             meters: meters.clone(),

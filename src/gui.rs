@@ -65,6 +65,8 @@ struct Controls {
     create_preset_btn: nwg::Button,
     effect_label: nwg::Label,
     effect_combo: nwg::ComboBox<String>,
+    fx_label: nwg::Label,
+    fx_combo: nwg::ComboBox<String>,
     enabled_chk: nwg::CheckBox,
     settings_label: nwg::Label,
     settings_list: nwg::ListBox<String>,
@@ -101,6 +103,8 @@ pub struct App {
     tray: RefCell<Option<Tray>>,
     told_about_tray: Cell<bool>,
     last_focus: Cell<usize>,
+    fx_active: Cell<bool>,
+    fx_start: Cell<usize>,
     tip: RefCell<String>,
     updater: Option<Updater>,
     update_seen: RefCell<Status>,
@@ -142,7 +146,7 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
     nwg::Font::set_global_default(Some(font));
 
     let mut y = MARGIN;
-    let height = 18 * ROW + 190;
+    let height = 19 * ROW + 190;
     nwg::Window::builder().flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX).size((WIDTH, height)).center(true).title(TITLE).build(&mut c.window)?;
     let w = &c.window;
 
@@ -182,8 +186,11 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
     nwg::Button::builder().parent(w).text(CHECK_TEXT).position((MARGIN + 390, y)).size((WIDTH - MARGIN * 2 - 390, 30)).build(&mut c.update_btn)?;
     y += ROW + 14;
 
-    label(w, &mut c.effect_label, "&Effect:", (MARGIN, y + 4), (LABEL_W, 24))?;
+    label(w, &mut c.effect_label, "&Effect (processing chain):", (MARGIN, y + 4), (LABEL_W, 24))?;
     nwg::ComboBox::builder().parent(w).position((FIELD_X, y)).size((FIELD_W, 500)).build(&mut c.effect_combo)?;
+    y += ROW;
+    label(w, &mut c.fx_label, "Creative effects, e&xtras (FX):", (MARGIN, y + 4), (LABEL_W, 24))?;
+    nwg::ComboBox::builder().parent(w).position((FIELD_X, y)).size((FIELD_W, 500)).build(&mut c.fx_combo)?;
     y += ROW;
     nwg::CheckBox::builder().parent(w).text("Effect e&nabled").position((FIELD_X, y)).size((FIELD_W, 26)).build(&mut c.enabled_chk)?;
     y += ROW;
@@ -260,6 +267,24 @@ fn tone_report(m: &Meters, enabled: bool) -> String {
     format!("\r\nDetected tone: {overall}{details}. Auto correction: bass {:+.1}, warmth {:+.1}, presence {:+.1}, air {:+.1} dB.", c[0], c[1], c[2], c[3])
 }
 
+const NOTE_NAMES: [&str; 12] = ["C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G sharp", "A", "A sharp", "B"];
+
+fn note_name(midi: f32) -> String {
+    let n = midi.round() as i32;
+    format!("{} {}", NOTE_NAMES[n.rem_euclid(12) as usize], n.div_euclid(12) - 1)
+}
+
+fn tune_report(m: &Meters, enabled: bool) -> String {
+    if !enabled {
+        return String::new();
+    }
+    let (sung, target) = (m.tune_detected.get(), m.tune_target.get());
+    if sung <= 0.0 {
+        return "\r\nAutotune: no pitched voice detected.".to_string();
+    }
+    format!("\r\nAutotune: you sing {}, corrected to {}.", note_name(sung), note_name(target))
+}
+
 fn cable_hint(outputs: &[DeviceRef]) -> Option<usize> {
     outputs.iter().position(|d| {
         let n = d.name.to_lowercase();
@@ -301,6 +326,8 @@ impl App {
             tray: RefCell::new(None),
             told_about_tray: Cell::new(false),
             last_focus: Cell::new(0),
+            fx_active: Cell::new(false),
+            fx_start: Cell::new(usize::MAX),
             tip: RefCell::new(String::new()),
             updater: Updater::new(feed),
             update_seen: RefCell::new(Status::Idle),
@@ -661,7 +688,14 @@ impl App {
             E::OnTimerTick if handle == c.timer.handle => self.tick(),
             E::OnComboxBoxSelection if handle == c.input_combo.handle => self.device_chosen(true),
             E::OnComboxBoxSelection if handle == c.output_combo.handle => self.device_chosen(false),
-            E::OnComboxBoxSelection if handle == c.effect_combo.handle => self.show_section(),
+            E::OnComboxBoxSelection if handle == c.effect_combo.handle => {
+                self.fx_active.set(false);
+                self.show_section();
+            }
+            E::OnComboxBoxSelection if handle == c.fx_combo.handle => {
+                self.fx_active.set(true);
+                self.show_section();
+            }
             E::OnListBoxSelect if handle == c.settings_list.handle => self.show_value(),
             E::OnButtonClick if handle == c.refresh_btn.handle => self.refresh_devices(),
             E::OnButtonClick if handle == c.start_btn.handle => self.toggle_running(),
@@ -977,7 +1011,7 @@ impl App {
                 if m.breath.get() > 0.5 { "reducing a sound" } else { "idle" },
                 m.noise_reduction_db.get(),
                 hum_report(m.hum_hz.get()),
-                tone_report(m, s.cfg.auto_tone.enabled),
+                format!("{}{}", tone_report(m, s.cfg.auto_tone.enabled), tune_report(m, s.cfg.fx.autotune.enabled)),
                 m.pop_gr.get(),
                 m.dynamic_eq_gr.get(),
                 m.compressor_gr.get(),
@@ -997,19 +1031,37 @@ impl App {
         }
     }
 
+    fn split_titles(&self) -> (Vec<String>, Vec<String>) {
+        let s = self.s.borrow();
+        let start = s.sections.iter().position(|sec| sec.fx).unwrap_or(s.sections.len());
+        self.fx_start.set(start);
+        let mut main: Vec<String> = s.sections.iter().map(|sec| sec.title(&s.cfg)).collect();
+        let fx = main.split_off(start);
+        (main, fx)
+    }
+
     fn fill_effects(&self, select: usize) {
-        let titles: Vec<String> = {
-            let s = self.s.borrow();
-            s.sections.iter().map(|sec| sec.title(&s.cfg)).collect()
-        };
-        let select = select.min(titles.len().saturating_sub(1));
-        self.c.effect_combo.set_collection(titles);
-        self.c.effect_combo.set_selection(Some(select));
+        let (main, fx) = self.split_titles();
+        let start = main.len();
+        let in_fx = select >= start && !fx.is_empty();
+        let main_selection = if in_fx { self.c.effect_combo.selection().unwrap_or(0) } else { select };
+        let fx_selection = if in_fx { select - start } else { self.c.fx_combo.selection().unwrap_or(0) };
+        let main_selection = main_selection.min(main.len().saturating_sub(1));
+        let fx_selection = fx_selection.min(fx.len().saturating_sub(1));
+        self.c.effect_combo.set_collection(main);
+        self.c.effect_combo.set_selection(Some(main_selection));
+        self.c.fx_combo.set_collection(fx);
+        self.c.fx_combo.set_selection(Some(fx_selection));
+        self.fx_active.set(in_fx);
         self.show_section();
     }
 
     fn current_section(&self) -> usize {
-        self.c.effect_combo.selection().unwrap_or(0)
+        if self.fx_active.get() {
+            self.fx_start.get() + self.c.fx_combo.selection().unwrap_or(0)
+        } else {
+            self.c.effect_combo.selection().unwrap_or(0)
+        }
     }
 
     fn show_section(&self) {
@@ -1147,12 +1199,13 @@ impl App {
     fn refresh_lists(&self) {
         let sec_idx = self.current_section();
         let item = self.c.settings_list.selection();
-        let titles: Vec<String> = {
-            let s = self.s.borrow();
-            s.sections.iter().map(|sec| sec.title(&s.cfg)).collect()
-        };
-        self.c.effect_combo.set_collection(titles);
-        self.c.effect_combo.set_selection(Some(sec_idx));
+        let main_selection = self.c.effect_combo.selection();
+        let fx_selection = self.c.fx_combo.selection();
+        let (main, fx) = self.split_titles();
+        self.c.effect_combo.set_collection(main);
+        self.c.effect_combo.set_selection(main_selection);
+        self.c.fx_combo.set_collection(fx);
+        self.c.fx_combo.set_selection(fx_selection);
         let items: Vec<String> = {
             let s = self.s.borrow();
             match s.sections.get(sec_idx) {

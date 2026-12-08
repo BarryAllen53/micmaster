@@ -4,6 +4,17 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **Creative effects (FX)** in their own list in the window, separate from the processing chain. Each one has its own on and off switch and its own settings, and any number of them can run together: autotune, pitch shifter, bass boost with an adjustable level, 8D audio, robot voice, vocoder, telephone and radio, chorus, echo and eight reverbs (vocal reverb, small room, bathroom, bright plate, concert hall, cathedral, cave and canyon) with adjustable level, decay time, room size, darkness and pre-delay.
+- **Autotune** with key, scale (chromatic, major, minor, harmonic minor, pentatonic, blues, dorian, mixolydian and whole tone), correction amount, retune speed, humanize and transpose. The status box shows the note you sing and the note it is corrected to.
+- **8D audio** folds the microphone to mono and moves the voice around your head with level, delay and treble differences between the ears, and the voice gets duller when it passes behind you.
+- A microphone with one channel now leaves the program as stereo, so the effects can place sound on both sides.
+
+### Fixed
+
+- A short echo-like burst of sound right after processing started. The chain now listens silently for 0.4 seconds, so every adaptive stage settles on the real microphone signal, then fades the sound in over 80 ms.
+
 ### Security
 
 - Updated the audio buffer library, ringbuf, to 0.6 for RUSTSEC-2026-0293.

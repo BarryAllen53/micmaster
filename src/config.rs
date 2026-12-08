@@ -361,6 +361,225 @@ impl Default for LimiterCfg {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct AutotuneCfg {
+    pub enabled: bool,
+    pub key: u8,
+    pub scale: u8,
+    pub strength: f32,
+    pub retune_ms: f32,
+    pub humanize: f32,
+    pub transpose: f32,
+}
+
+impl Default for AutotuneCfg {
+    fn default() -> Self {
+        Self { enabled: false, key: 0, scale: 0, strength: 1.0, retune_ms: 25.0, humanize: 0.3, transpose: 0.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct PitchCfg {
+    pub enabled: bool,
+    pub semitones: f32,
+}
+
+impl Default for PitchCfg {
+    fn default() -> Self {
+        Self { enabled: false, semitones: 4.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct BassCfg {
+    pub enabled: bool,
+    pub level_db: f32,
+    pub frequency: f32,
+    pub harmonics: f32,
+}
+
+impl Default for BassCfg {
+    fn default() -> Self {
+        Self { enabled: false, level_db: 8.0, frequency: 110.0, harmonics: 0.25 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct RobotCfg {
+    pub enabled: bool,
+    pub carrier_hz: f32,
+    pub depth: f32,
+    pub metallic: f32,
+    pub mix: f32,
+}
+
+impl Default for RobotCfg {
+    fn default() -> Self {
+        Self { enabled: false, carrier_hz: 55.0, depth: 0.6, metallic: 0.35, mix: 1.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct VocoderCfg {
+    pub enabled: bool,
+    pub carrier: u8,
+    pub key: u8,
+    pub octave: f32,
+    pub clarity: f32,
+    pub mix: f32,
+    pub level_db: f32,
+}
+
+impl Default for VocoderCfg {
+    fn default() -> Self {
+        Self { enabled: false, carrier: 0, key: 0, octave: 3.0, clarity: 0.4, mix: 1.0, level_db: 0.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct SpatialCfg {
+    pub enabled: bool,
+    pub period_s: f32,
+    pub direction: u8,
+    pub depth: f32,
+    pub front_back: f32,
+}
+
+impl Default for SpatialCfg {
+    fn default() -> Self {
+        Self { enabled: false, period_s: 8.0, direction: 0, depth: 1.0, front_back: 0.6 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct EchoCfg {
+    pub enabled: bool,
+    pub time_ms: f32,
+    pub feedback: f32,
+    pub tone_hz: f32,
+    pub mix: f32,
+    pub ping_pong: bool,
+}
+
+impl Default for EchoCfg {
+    fn default() -> Self {
+        Self { enabled: false, time_ms: 320.0, feedback: 0.35, tone_hz: 5000.0, mix: 0.3, ping_pong: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ChorusCfg {
+    pub enabled: bool,
+    pub rate_hz: f32,
+    pub depth_ms: f32,
+    pub mix: f32,
+}
+
+impl Default for ChorusCfg {
+    fn default() -> Self {
+        Self { enabled: false, rate_hz: 0.8, depth_ms: 3.0, mix: 0.5 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TelephoneCfg {
+    pub enabled: bool,
+    pub style: u8,
+    pub drive: f32,
+    pub mix: f32,
+}
+
+impl Default for TelephoneCfg {
+    fn default() -> Self {
+        Self { enabled: false, style: 0, drive: 0.3, mix: 1.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ReverbCfg {
+    pub enabled: bool,
+    pub mix: f32,
+    pub decay_s: f32,
+    pub size: f32,
+    pub damping_hz: f32,
+    pub predelay_ms: f32,
+}
+
+impl Default for ReverbCfg {
+    fn default() -> Self {
+        Self { enabled: false, mix: 0.25, decay_s: 2.0, size: 1.0, damping_hz: 6000.0, predelay_ms: 20.0 }
+    }
+}
+
+pub const REVERB_PRESETS: [(&str, f32, f32, f32, f32, f32); 8] = [
+    ("Vocal reverb", 1.4, 0.8, 7000.0, 20.0, 0.25),
+    ("Small room", 0.5, 0.45, 5500.0, 4.0, 0.22),
+    ("Bathroom", 0.9, 0.35, 9000.0, 2.0, 0.3),
+    ("Bright plate", 2.0, 1.0, 11000.0, 10.0, 0.2),
+    ("Concert hall", 2.8, 1.6, 6000.0, 30.0, 0.25),
+    ("Cathedral", 6.0, 2.4, 4500.0, 45.0, 0.28),
+    ("Cave", 4.5, 2.0, 3000.0, 60.0, 0.35),
+    ("Canyon", 3.5, 3.0, 5000.0, 90.0, 0.3),
+];
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct FxCfg {
+    pub autotune: AutotuneCfg,
+    pub pitch: PitchCfg,
+    pub bass: BassCfg,
+    pub robot: RobotCfg,
+    pub vocoder: VocoderCfg,
+    pub telephone: TelephoneCfg,
+    pub spatial: SpatialCfg,
+    pub chorus: ChorusCfg,
+    pub echo: EchoCfg,
+    pub reverbs: Vec<ReverbCfg>,
+}
+
+impl Default for FxCfg {
+    fn default() -> Self {
+        Self {
+            autotune: AutotuneCfg::default(),
+            pitch: PitchCfg::default(),
+            bass: BassCfg::default(),
+            robot: RobotCfg::default(),
+            vocoder: VocoderCfg::default(),
+            telephone: TelephoneCfg::default(),
+            spatial: SpatialCfg::default(),
+            chorus: ChorusCfg::default(),
+            echo: EchoCfg::default(),
+            reverbs: REVERB_PRESETS
+                .iter()
+                .map(|&(_, decay_s, size, damping_hz, predelay_ms, mix)| ReverbCfg { enabled: false, mix, decay_s, size, damping_hz, predelay_ms })
+                .collect(),
+        }
+    }
+}
+
+impl FxCfg {
+    pub fn reverbs_enabled(&self) -> impl Iterator<Item = (usize, &ReverbCfg)> {
+        self.reverbs.iter().enumerate().filter(|(_, r)| r.enabled)
+    }
+
+    pub fn normalize(&mut self) {
+        let defaults = FxCfg::default().reverbs;
+        self.reverbs.truncate(defaults.len());
+        let have = self.reverbs.len();
+        self.reverbs.extend(defaults.into_iter().skip(have));
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelMode {
@@ -403,6 +622,7 @@ pub struct Config {
     pub noise_guard: NoiseGuardCfg,
     pub output_gain_db: f32,
     pub limiter: LimiterCfg,
+    pub fx: FxCfg,
 }
 
 impl Default for Config {
@@ -442,6 +662,7 @@ impl Default for Config {
             noise_guard: NoiseGuardCfg::default(),
             output_gain_db: 0.0,
             limiter: LimiterCfg::default(),
+            fx: FxCfg::default(),
         }
     }
 }
@@ -454,6 +675,7 @@ impl Config {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let value: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         let mut cfg: Config = serde_json::from_value(value.clone()).with_context(|| format!("parsing {}", path.display()))?;
+        cfg.fx.normalize();
         if value.get("channels").is_none() {
             if let Some(n) = value.get("input_channel").and_then(|v| v.as_i64()).filter(|n| (0..=u8::MAX as i64).contains(n)) {
                 cfg.channels = ChannelMode::Single(n as u8);
