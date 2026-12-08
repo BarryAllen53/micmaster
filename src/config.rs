@@ -371,11 +371,33 @@ pub struct AutotuneCfg {
     pub retune_ms: f32,
     pub humanize: f32,
     pub transpose: f32,
+    pub voice: u8,
+    pub reference_hz: f32,
+    pub tolerance_cents: f32,
+    pub vibrato_rate_hz: f32,
+    pub vibrato_cents: f32,
+    pub formant: f32,
+    pub custom_notes: u16,
 }
 
 impl Default for AutotuneCfg {
     fn default() -> Self {
-        Self { enabled: false, key: 0, scale: 0, strength: 1.0, retune_ms: 25.0, humanize: 0.3, transpose: 0.0 }
+        Self {
+            enabled: false,
+            key: 0,
+            scale: 0,
+            strength: 1.0,
+            retune_ms: 25.0,
+            humanize: 0.3,
+            transpose: 0.0,
+            voice: 0,
+            reference_hz: 440.0,
+            tolerance_cents: 0.0,
+            vibrato_rate_hz: 5.5,
+            vibrato_cents: 0.0,
+            formant: 0.0,
+            custom_notes: 0b1010_1011_0101,
+        }
     }
 }
 

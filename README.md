@@ -60,7 +60,12 @@ The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick 
 
 The first group works on the microphone mixed to mono. When no effect from the first two groups is on, a stereo microphone keeps its stereo image. A short soft limiter after the effects keeps the sound below full scale.
 
-- **Autotune** corrects the pitch you sing to the nearest note of the chosen key and scale. *Correction amount* sets how far toward the note it goes, *retune speed* how fast (0 is instant and robotic), *humanize* how much of your natural vibrato is kept. It tracks one voice at a time and adds about 36 ms of delay while it is on.
+- **Autotune** corrects the pitch you sing to the nearest note of the chosen key and scale, or of the notes you allow yourself in the custom scale. Pick a **Style** to start: Natural keeps your expression, Pop is tight and polished, Hard is the instant robotic effect. Then fine-tune:
+  - *Retune speed* is how fast the pitch moves to the note, *correction amount* how far, and *humanize* how much of your own vibrato and drift is kept.
+  - *Natural zone* corrects pitch that is already close to a note only a little, so held notes stay alive.
+  - *Added vibrato* puts a vibrato on held notes, *formant shift* makes the voice sound smaller or bigger without changing the pitch, and *tuning of A* follows a track tuned to 432 Hz or another reference.
+  - *Voice type* matters for delay: a high voice needs about 17 ms, a medium voice 29 ms and the automatic wide range 37 ms.
+  It tracks one voice at a time (no chords) and works best on a clean microphone signal.
 - **Pitch shifter** makes the voice deeper or higher by up to an octave.
 - **Bass boost** raises the low end by 0 to 24 dB at a frequency you choose, with optional harmonics so the bass stays audible on small speakers.
 - **8D audio** turns the voice around your head. Use headphones. Choose the time for one turn, the direction or back and forth movement, the width and the front and back effect.

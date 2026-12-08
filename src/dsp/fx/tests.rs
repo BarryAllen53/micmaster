@@ -234,3 +234,146 @@ fn full_rack_runs_faster_than_real_time() {
     println!("every effect at once: {factor:.0} times real time");
     assert!(factor > 3.0);
 }
+
+fn glide_voice(notes: &[(f32, f32)], cents_off: f32, noise: f32) -> (Vec<f32>, Vec<(usize, usize, f32)>) {
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    let mut phase = 0.0f32;
+    let mut current = notes[0].0;
+    let mut seed = 12345u32;
+    for (hz, seconds) in notes {
+        let target = *hz * 2f32.powf(cents_off / 1200.0);
+        let n = (seconds * FS) as usize;
+        let start = out.len();
+        for i in 0..n {
+            current += (target - current) * (1.0 - (-1.0 / (0.02 * FS)).exp());
+            phase += std::f32::consts::TAU * current / FS;
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let hiss = (seed as f32 / u32::MAX as f32 - 0.5) * noise;
+            let v: f32 = (1..=16).map(|h| (phase * h as f32).sin() / h as f32).sum::<f32>() * 0.25;
+            out.push(v + hiss);
+            let _ = i;
+        }
+        spans.push((start, out.len(), *hz));
+    }
+    (out, spans)
+}
+
+fn cents(a: f32, b: f32) -> f32 {
+    1200.0 * (a / b).log2()
+}
+
+#[test]
+fn autotune_lands_every_note_of_a_melody_within_ten_cents() {
+    let melody = [(220.0, 0.8), (246.94, 0.8), (277.18, 0.8), (329.63, 0.8), (293.66, 0.8), (246.94, 0.8)];
+    let (input, spans) = glide_voice(&melody, 35.0, 0.0);
+    let cfg = AutotuneCfg { enabled: true, key: 9, scale: 1, retune_ms: 20.0, humanize: 0.0, ..AutotuneCfg::default() };
+    let out = run_shifter(Shifter::autotune(FS, &cfg), &input);
+    for (start, end, hz) in spans {
+        let seg = &out[end - 7200..end - 2400];
+        let f = pitch_of(seg);
+        println!("note {hz:.1}: output {f:.2} Hz, error {:.1} cents", cents(f, hz));
+        assert!(cents(f, hz).abs() < 10.0, "note {hz} got {f}");
+        assert!(end > start);
+    }
+}
+
+#[test]
+fn autotune_does_not_jump_octaves_on_a_noisy_voice() {
+    let melody = [(196.0, 1.5), (261.63, 1.5)];
+    let (input, spans) = glide_voice(&melody, -25.0, 0.12);
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 30.0, humanize: 0.0, ..AutotuneCfg::default() };
+    let out = run_shifter(Shifter::autotune(FS, &cfg), &input);
+    let mut worst = 0.0f32;
+    for (_, end, hz) in spans {
+        for k in 0..6 {
+            let seg = &out[end - 28800 + k * 4800..end - 28800 + (k + 1) * 4800];
+            worst = worst.max(cents(pitch_of(seg), hz).abs());
+        }
+    }
+    println!("worst deviation on a noisy voice: {worst:.1} cents");
+    assert!(worst < 25.0);
+}
+
+#[test]
+fn autotune_output_is_clean_and_periodic() {
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, ..AutotuneCfg::default() };
+    let out = run_shifter(Shifter::autotune(FS, &cfg), &voiced(212.0, 1.5));
+    let tail = &out[out.len() - 9600..];
+    let period = (FS / 207.65) as usize;
+    let n = tail.len() - period * 2;
+    let (mut dot, mut a, mut b) = (0.0, 1e-9, 1e-9);
+    for i in 0..n {
+        dot += tail[i] * tail[i + period];
+        a += tail[i] * tail[i];
+        b += tail[i + period] * tail[i + period];
+    }
+    let similarity = dot / (a * b).sqrt();
+    println!("period-to-period similarity {similarity:.3}");
+    assert!(similarity > 0.95);
+}
+
+#[test]
+fn voice_type_cuts_the_delay() {
+    let delay = |voice: u8| Shifter::autotune(FS, &AutotuneCfg { voice, ..AutotuneCfg::default() }).latency() as f32 / FS * 1000.0;
+    let (wide, low, medium, high) = (delay(0), delay(1), delay(2), delay(3));
+    println!("delay in ms: wide {wide:.1}, low {low:.1}, medium {medium:.1}, high {high:.1}");
+    assert!(high < 20.0 && medium < 30.0 && high < medium && medium < wide);
+}
+
+#[test]
+fn high_voice_setting_tracks_a_soprano() {
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, voice: 3, ..AutotuneCfg::default() };
+    let out = run_shifter(Shifter::autotune(FS, &cfg), &voiced(880.0 * 2f32.powf(0.3 / 12.0), 1.5));
+    let f = pitch_of(&out[out.len() - 9600..]);
+    println!("soprano 883 Hz -> {f:.2} Hz");
+    assert!(cents(f, 880.0).abs() < 8.0, "got {f}");
+}
+
+#[test]
+fn natural_zone_leaves_small_deviations_alone() {
+    let input = voiced(220.0 * 2f32.powf(0.08 / 12.0), 1.5);
+    let tight = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, tolerance_cents: 0.0, ..AutotuneCfg::default() };
+    let loose = AutotuneCfg { tolerance_cents: 30.0, ..tight.clone() };
+    let tight_f = pitch_of(&run_shifter(Shifter::autotune(FS, &tight), &input)[input.len() - 9600..]);
+    let loose_f = pitch_of(&run_shifter(Shifter::autotune(FS, &loose), &input)[input.len() - 9600..]);
+    println!("8 cents off: tight {tight_f:.2} Hz, natural zone {loose_f:.2} Hz");
+    assert!(cents(tight_f, 220.0).abs() < 2.0);
+    assert!(cents(loose_f, 220.0) > 3.0);
+}
+
+#[test]
+fn added_vibrato_moves_the_pitch() {
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, vibrato_cents: 50.0, vibrato_rate_hz: 5.0, ..AutotuneCfg::default() };
+    let out = run_shifter(Shifter::autotune(FS, &cfg), &voiced(220.0, 3.0));
+    let seg = &out[out.len() - 48000..];
+    let freqs: Vec<f32> = seg.chunks_exact(2400).map(pitch_of).collect();
+    let spread = cents(freqs.iter().cloned().fold(0.0, f32::max), freqs.iter().cloned().fold(f32::MAX, f32::min));
+    println!("vibrato spread {spread:.1} cents");
+    assert!(spread > 30.0);
+}
+
+#[test]
+fn formant_shift_keeps_the_pitch() {
+    let base = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, ..AutotuneCfg::default() };
+    let shifted = AutotuneCfg { formant: 4.0, ..base.clone() };
+    let input = voiced(220.0, 1.5);
+    let a = pitch_of(&run_shifter(Shifter::autotune(FS, &base), &input)[input.len() - 9600..]);
+    let b_out = run_shifter(Shifter::autotune(FS, &shifted), &input);
+    let b = pitch_of(&b_out[input.len() - 9600..]);
+    println!("formant +4: pitch {a:.2} -> {b:.2}, rms {:.3}", rms(&b_out[input.len() - 9600..]));
+    assert!(cents(a, b).abs() < 8.0);
+    assert!(rms(&b_out[input.len() - 9600..]) > 0.05);
+}
+
+#[test]
+fn custom_scale_and_concert_pitch_are_used() {
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, scale: 10, custom_notes: 1 << 4, reference_hz: 432.0, ..AutotuneCfg::default() };
+    let out = run_shifter(Shifter::autotune(FS, &cfg), &voiced(300.0, 1.5));
+    let f = pitch_of(&out[out.len() - 9600..]);
+    let e_near = 432.0 * 2f32.powf((64.0 - 69.0) / 12.0);
+    println!("only E allowed at A=432: 300 Hz -> {f:.2} Hz (E4 is {e_near:.2})");
+    assert!(cents(f, e_near).abs() < 8.0);
+}

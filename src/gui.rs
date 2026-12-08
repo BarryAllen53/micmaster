@@ -282,7 +282,13 @@ fn tune_report(m: &Meters, enabled: bool) -> String {
     if sung <= 0.0 {
         return "\r\nAutotune: no pitched voice detected.".to_string();
     }
-    format!("\r\nAutotune: you sing {}, corrected to {}.", note_name(sung), note_name(target))
+    let cents = ((sung - sung.round()) * 100.0).round() as i32;
+    let off = match cents {
+        0 => "in tune".to_string(),
+        c if c > 0 => format!("{c} cents sharp"),
+        c => format!("{} cents flat", -c),
+    };
+    format!("\r\nAutotune: you sing {} ({off}), corrected to {}.", note_name(sung), note_name(target))
 }
 
 fn cable_hint(outputs: &[DeviceRef]) -> Option<usize> {

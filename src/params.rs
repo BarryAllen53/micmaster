@@ -349,6 +349,66 @@ fn percent(name: &str, get: fn(&Config) -> f32, set: fn(&mut Config, f32)) -> Pa
     Param::number(name, 0.0, 100.0, "percent", 0, Box::new(move |c| get(c) * 100.0), Box::new(move |c, v| set(c, v / 100.0)))
 }
 
+const AUTOTUNE_STYLES: &[&str] = &["Custom (your own settings)", "Natural (transparent, keeps expression)", "Pop (tight and polished)", "Hard (instant, robotic effect)"];
+const AUTOTUNE_PRESETS: [(f32, f32, f32); 3] = [(120.0, 0.6, 20.0), (35.0, 0.25, 5.0), (0.0, 0.0, 0.0)];
+const VOICE_TYPES: &[&str] = &["Automatic (wide range)", "Low voice (bass, baritone)", "Medium voice (tenor, alto)", "High voice (soprano, lowest delay)"];
+
+fn autotune_style(c: &Config) -> f32 {
+    let a = &c.fx.autotune;
+    AUTOTUNE_PRESETS
+        .iter()
+        .position(|&(retune, humanize, tolerance)| {
+            a.strength == 1.0 && (a.retune_ms - retune).abs() < 0.5 && (a.humanize - humanize).abs() < 0.005 && (a.tolerance_cents - tolerance).abs() < 0.5
+        })
+        .map_or(0.0, |i| i as f32 + 1.0)
+}
+
+fn set_autotune_style(c: &mut Config, v: f32) {
+    if let Some(&(retune, humanize, tolerance)) = (v.round() as usize).checked_sub(1).and_then(|i| AUTOTUNE_PRESETS.get(i)) {
+        let a = &mut c.fx.autotune;
+        a.strength = 1.0;
+        a.retune_ms = retune;
+        a.humanize = humanize;
+        a.tolerance_cents = tolerance;
+    }
+}
+
+fn note_flag(i: usize) -> Param {
+    Param::choice(
+        &format!("Custom scale: allow {}", NOTES[i]),
+        ON_OFF,
+        Box::new(move |c| (c.fx.autotune.custom_notes >> i & 1) as f32),
+        Box::new(move |c, v| {
+            let bit = 1u16 << i;
+            if v >= 0.5 {
+                c.fx.autotune.custom_notes |= bit;
+            } else {
+                c.fx.autotune.custom_notes &= !bit;
+            }
+        }),
+    )
+}
+
+fn autotune_params() -> Vec<Param> {
+    let mut out = vec![
+        Param::choice("Style (sets retune speed, humanize and natural zone)", AUTOTUNE_STYLES, Box::new(autotune_style), Box::new(set_autotune_style)),
+        Param::choice("Voice type (a higher voice means less delay)", VOICE_TYPES, Box::new(|c| c.fx.autotune.voice as f32), Box::new(|c, v| c.fx.autotune.voice = v.round() as u8)),
+        Param::choice("Key", NOTES, Box::new(|c| c.fx.autotune.key as f32), Box::new(|c, v| c.fx.autotune.key = v.round() as u8)),
+        Param::choice("Scale", SCALE_NAMES, Box::new(|c| c.fx.autotune.scale as f32), Box::new(|c, v| c.fx.autotune.scale = v.round() as u8)),
+        percent("Correction amount", |c| c.fx.autotune.strength, |c, v| c.fx.autotune.strength = v),
+        num!("Retune speed (0 is instant and robotic, higher is more natural)", 0.0, 1000.0, "ms", 0, |c| c.fx.autotune.retune_ms),
+        percent("Humanize (how much of your natural vibrato and drift is kept)", |c| c.fx.autotune.humanize, |c, v| c.fx.autotune.humanize = v),
+        num!("Natural zone (pitch this close to a note is corrected only a little)", 0.0, 100.0, "cents", 0, |c| c.fx.autotune.tolerance_cents),
+        num!("Added vibrato depth (0 adds none)", 0.0, 100.0, "cents", 0, |c| c.fx.autotune.vibrato_cents),
+        num!("Added vibrato speed", 0.5, 10.0, "Hz", 1, |c| c.fx.autotune.vibrato_rate_hz),
+        num!("Formant shift (positive sounds smaller, negative sounds bigger)", -6.0, 6.0, "semitones", 1, |c| c.fx.autotune.formant),
+        num!("Transpose after correction", -12.0, 12.0, "semitones", 1, |c| c.fx.autotune.transpose),
+        num!("Tuning of A (concert pitch)", 400.0, 480.0, "Hz", 1, |c| c.fx.autotune.reference_hz),
+    ];
+    out.extend((0..12).map(note_flag));
+    out
+}
+
 fn reverb_sections(cfg: &Config) -> Vec<Section> {
     (0..cfg.fx.reverbs.len())
         .map(|i| {
@@ -385,22 +445,7 @@ fn reverb_sections(cfg: &Config) -> Vec<Section> {
 
 fn fx_sections(cfg: &Config) -> Vec<Section> {
     let mut out = vec![
-        toggle!(
-            Section::new(
-                "FX autotune (pitch correction)",
-                vec![
-                    Param::choice("Key", NOTES, Box::new(|c| c.fx.autotune.key as f32), Box::new(|c, v| c.fx.autotune.key = v.round() as u8)),
-                    Param::choice("Scale", SCALE_NAMES, Box::new(|c| c.fx.autotune.scale as f32), Box::new(|c, v| c.fx.autotune.scale = v.round() as u8)),
-                    percent("Correction amount", |c| c.fx.autotune.strength, |c, v| c.fx.autotune.strength = v),
-                    num!("Retune speed (0 is instant and robotic, higher is more natural)", 0.0, 1000.0, "ms", 0, |c| c.fx.autotune.retune_ms),
-                    percent("Humanize (how much of your natural vibrato and drift is kept)", |c| c.fx.autotune.humanize, |c, v| c.fx.autotune.humanize = v),
-                    num!("Transpose after correction", -12.0, 12.0, "semitones", 1, |c| c.fx.autotune.transpose),
-                ],
-                Box::new(|c| c.fx.autotune = Default::default()),
-            )
-            .fx(),
-            |c| c.fx.autotune.enabled
-        ),
+        toggle!(Section::new("FX autotune (pitch correction)", autotune_params(), Box::new(|c| c.fx.autotune = Default::default())).fx(), |c| c.fx.autotune.enabled),
         toggle!(
             Section::new("FX pitch shifter (deeper or higher voice)", vec![num!("Shift", -12.0, 12.0, "semitones", 1, |c| c.fx.pitch.semitones)], Box::new(|c| c.fx.pitch = Default::default())).fx(),
             |c| c.fx.pitch.enabled
