@@ -403,8 +403,18 @@ fn note_flag(i: usize) -> Param {
 
 fn autotune_params() -> Vec<Param> {
     let mut out = vec![
-        Param::choice("Style (sets correction, retune speed, humanize, natural zone and slide protection)", AUTOTUNE_STYLES, Box::new(autotune_style), Box::new(set_autotune_style)),
-        Param::choice("Voice type (a higher voice means less delay)", VOICE_TYPES, Box::new(|c| c.fx.autotune.voice as f32), Box::new(|c, v| c.fx.autotune.voice = v.round() as u8)),
+        Param::choice(
+            "Style (sets correction, retune speed, humanize, natural zone and slide protection)",
+            AUTOTUNE_STYLES,
+            Box::new(autotune_style),
+            Box::new(set_autotune_style),
+        ),
+        Param::choice(
+            "Voice type (a higher voice means less delay)",
+            VOICE_TYPES,
+            Box::new(|c| c.fx.autotune.voice as f32),
+            Box::new(|c, v| c.fx.autotune.voice = v.round() as u8),
+        ),
         Param::choice("Key (the tonic or karar note of the scale)", NOTES, Box::new(|c| c.fx.autotune.key as f32), Box::new(|c, v| c.fx.autotune.key = v.round() as u8)),
         Param::choice("Scale", SCALE_NAMES, Box::new(|c| c.fx.autotune.scale as f32), Box::new(|c, v| c.fx.autotune.scale = v.round() as u8)),
         num!("Fine tune of the key", -50.0, 50.0, "cents", 0, |c| c.fx.autotune.tonic_cents),
@@ -461,7 +471,12 @@ fn fx_sections(cfg: &Config) -> Vec<Section> {
     let mut out = vec![
         toggle!(Section::new("FX autotune (pitch correction)", autotune_params(), Box::new(|c| c.fx.autotune = Default::default())).fx(), |c| c.fx.autotune.enabled),
         toggle!(
-            Section::new("FX pitch shifter (deeper or higher voice)", vec![num!("Shift", -12.0, 12.0, "semitones", 1, |c| c.fx.pitch.semitones)], Box::new(|c| c.fx.pitch = Default::default())).fx(),
+            Section::new(
+                "FX pitch shifter (deeper or higher voice)",
+                vec![num!("Shift", -12.0, 12.0, "semitones", 1, |c| c.fx.pitch.semitones)],
+                Box::new(|c| c.fx.pitch = Default::default())
+            )
+            .fx(),
             |c| c.fx.pitch.enabled
         ),
         toggle!(
@@ -509,7 +524,12 @@ fn fx_sections(cfg: &Config) -> Vec<Section> {
             Section::new(
                 "FX vocoder (your voice plays a synthesizer)",
                 vec![
-                    Param::choice("Synthesizer sound", VOCODER_CARRIERS, Box::new(|c| c.fx.vocoder.carrier as f32), Box::new(|c, v| c.fx.vocoder.carrier = v.round() as u8)),
+                    Param::choice(
+                        "Synthesizer sound",
+                        VOCODER_CARRIERS,
+                        Box::new(|c| c.fx.vocoder.carrier as f32),
+                        Box::new(|c, v| c.fx.vocoder.carrier = v.round() as u8)
+                    ),
                     Param::choice("Note", NOTES, Box::new(|c| c.fx.vocoder.key as f32), Box::new(|c, v| c.fx.vocoder.key = v.round() as u8)),
                     num!("Octave", 1.0, 5.0, "", 0, |c| c.fx.vocoder.octave),
                     percent("Clarity (keeps consonants understandable)", |c| c.fx.vocoder.clarity, |c, v| c.fx.vocoder.clarity = v),

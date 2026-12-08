@@ -483,11 +483,7 @@ impl Processor {
         }
         let oc = self.out_channels;
         for frame in out.chunks_exact_mut(oc) {
-            let gain = if self.age < self.warmup {
-                0.0
-            } else {
-                (self.age - self.warmup) as f32 / self.fade_in as f32
-            };
+            let gain = if self.age < self.warmup { 0.0 } else { (self.age - self.warmup) as f32 / self.fade_in as f32 };
             self.age += 1;
             for v in frame.iter_mut() {
                 *v *= gain;

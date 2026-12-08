@@ -126,32 +126,10 @@ impl Rack {
         let spatial = cfg.spatial.enabled.then(|| Spatial::new(fs, &cfg.spatial));
         let chorus = cfg.chorus.enabled.then(|| Chorus::new(fs, &cfg.chorus));
         let echo = cfg.echo.enabled.then(|| Echo::new(fs, &cfg.echo));
-        let reverbs: Vec<(usize, f32, Reverb)> =
-            cfg.reverbs_enabled().map(|(i, r)| (i, r.mix.clamp(0.0, 1.0), Reverb::new(fs, r))).collect();
-        let inserts = autotune.is_some()
-            || pitch.is_some()
-            || robot.is_some()
-            || vocoder.is_some()
-            || bass.is_some()
-            || telephone.is_some()
-            || spatial.is_some();
+        let reverbs: Vec<(usize, f32, Reverb)> = cfg.reverbs_enabled().map(|(i, r)| (i, r.mix.clamp(0.0, 1.0), Reverb::new(fs, r))).collect();
+        let inserts = autotune.is_some() || pitch.is_some() || robot.is_some() || vocoder.is_some() || bass.is_some() || telephone.is_some() || spatial.is_some();
         let active = inserts || chorus.is_some() || echo.is_some() || !reverbs.is_empty();
-        Self {
-            in_ch,
-            out_ch: in_ch.max(2),
-            autotune,
-            pitch,
-            robot,
-            vocoder,
-            bass,
-            telephone,
-            spatial,
-            chorus,
-            echo,
-            reverbs,
-            inserts,
-            active,
-        }
+        Self { in_ch, out_ch: in_ch.max(2), autotune, pitch, robot, vocoder, bass, telephone, spatial, chorus, echo, reverbs, inserts, active }
     }
 
     pub fn adopt(&mut self, old: &Rack) {

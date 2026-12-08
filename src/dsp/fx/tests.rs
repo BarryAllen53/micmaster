@@ -1,3 +1,5 @@
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 use super::psola::Tuner;
 use super::*;
 use crate::config::{AutotuneCfg, FxCfg, ReverbCfg, SpatialCfg, VocoderCfg};

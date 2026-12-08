@@ -1007,6 +1007,7 @@ impl App {
         let preset = if s.cfg.preset.is_empty() { "custom settings".to_string() } else { s.cfg.preset.clone() };
         let mut text = format!("{state}{bypass}\r\nPreset: {preset}.\r\n{}", self.update_text());
         if s.engine.is_some() {
+            let tone_text = format!("{}{}", tone_report(m, s.cfg.auto_tone.enabled), tune_report(m, s.cfg.fx.autotune.enabled));
             text.push_str(&format!(
                 "\r\nInput level {:.0} dB, output level {:.0} dB.\r\nVoice detected: {} ({:.0} percent). Gate {}. Breath and mouth noise reducer {}. Background noise reduced by {:.1} dB. {}\r\n{}\r\nReductions: pop filter {:.1} dB, dynamic EQ {:.1} dB, peak compressor {:.1} dB, opto compressor {:.1} dB, multiband {:.1} dB, mastering multiband {:.1} dB, background noise guard {:.1} dB, limiter {:.1} dB. Leveler gain {:+.1} dB.\r\nBuffer {:.0} ms. Audio glitches since start: {}.",
                 m.input_db.get().max(-99.0),
@@ -1017,7 +1018,7 @@ impl App {
                 if m.breath.get() > 0.5 { "reducing a sound" } else { "idle" },
                 m.noise_reduction_db.get(),
                 hum_report(m.hum_hz.get()),
-                format!("{}{}", tone_report(m, s.cfg.auto_tone.enabled), tune_report(m, s.cfg.fx.autotune.enabled)),
+                tone_text,
                 m.pop_gr.get(),
                 m.dynamic_eq_gr.get(),
                 m.compressor_gr.get(),
