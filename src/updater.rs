@@ -34,8 +34,8 @@ pub enum Status {
 }
 
 #[derive(Deserialize)]
-struct Release {
-    tag_name: String,
+pub struct Release {
+    pub tag_name: String,
     assets: Vec<Asset>,
 }
 
@@ -186,11 +186,11 @@ fn fetch(agent: &ureq::Agent, url: &str, accept: &str) -> Result<Vec<u8>, String
     response.body_mut().with_config().limit(MAX_DOWNLOAD).read_to_vec().map_err(|e| format!("The download did not finish: {e}"))
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(crate) fn verify(data: &[u8], sums: &[u8]) -> Result<(), String> {
+pub fn verify(data: &[u8], sums: &[u8]) -> Result<(), String> {
     let text = String::from_utf8_lossy(sums);
     let expected = text.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     if expected.len() == 64 && expected == hex(&Sha256::digest(data)) {
@@ -200,12 +200,15 @@ pub(crate) fn verify(data: &[u8], sums: &[u8]) -> Result<(), String> {
     }
 }
 
-pub(crate) fn extract(data: &[u8]) -> Result<Vec<u8>, String> {
+pub fn extract(data: &[u8]) -> Result<Vec<u8>, String> {
     let damaged = |e: zip::result::ZipError| format!("The downloaded archive could not be opened: {e}");
     let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(damaged)?;
-    let mut file = archive.by_name(EXE_NAME).map_err(damaged)?;
+    let file = archive.by_name(EXE_NAME).map_err(damaged)?;
     let mut out = Vec::new();
-    file.read_to_end(&mut out).map_err(|e| format!("The downloaded archive could not be read: {e}"))?;
+    file.take(MAX_DOWNLOAD + 1).read_to_end(&mut out).map_err(|e| format!("The downloaded archive could not be read: {e}"))?;
+    if out.len() as u64 > MAX_DOWNLOAD {
+        return Err("The downloaded archive is far larger than a real update.".to_string());
+    }
     if out.starts_with(b"MZ") {
         Ok(out)
     } else {

@@ -139,7 +139,7 @@ fn wides(cfg: &FxCfg, fs: f32) -> Wides {
     list
 }
 
-pub struct Delay {
+pub(crate) struct Delay {
     buf: Vec<f32>,
     pos: usize,
 }

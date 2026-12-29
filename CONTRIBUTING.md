@@ -26,11 +26,22 @@ cargo build --release
 ## Code style
 
 - Format with `cargo fmt`. The settings are in `rustfmt.toml`.
-- Keep `cargo clippy --release -- -D warnings` clean.
+- Keep `cargo clippy --release --all-targets -- -D warnings` clean.
+- Run `cargo test --release`.
 - Write code that explains itself through clear names. The project does not use code comments.
 - Remove code, imports and dependencies that a change makes unused.
 - Do not leave placeholders, stubs or unfinished code paths.
 - The audio thread must never block, allocate on every sample or take a lock it cannot get immediately.
+
+## Fuzz tests
+
+Code that reads files or typed text has fuzz tests in `fuzz/fuzz_targets`: `settings`, `typed_values` and `update`. CI runs them on every pull request. To run one yourself, open a *Developer PowerShell for Visual Studio* with the C++ AddressSanitizer component installed:
+
+```powershell
+cargo install cargo-fuzz
+rustup toolchain install nightly
+cargo +nightly fuzz run settings fuzz/corpus/settings fuzz/seeds/settings -- -max_total_time=60
+```
 
 ## Accessibility rules
 

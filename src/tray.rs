@@ -110,7 +110,7 @@ pub fn make_icon() -> HICON {
     unsafe { CreateIcon(std::ptr::null_mut(), ICON_SIZE as i32, ICON_SIZE as i32, 1, 32, and.as_ptr(), xor.as_ptr()) }
 }
 
-pub fn set_window_icon(hwnd: HWND, icon: HICON) {
+pub(crate) fn set_window_icon(hwnd: HWND, icon: HICON) {
     unsafe {
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon as LPARAM);
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, icon as LPARAM);
@@ -244,7 +244,7 @@ fn build_menu(entries: &[Entry]) -> HMENU {
     menu
 }
 
-pub fn popup(hwnd: HWND, entries: &[Entry], default_id: u32, x: i32, y: i32) -> Option<u32> {
+pub(crate) fn popup(hwnd: HWND, entries: &[Entry], default_id: u32, x: i32, y: i32) -> Option<u32> {
     let menu = build_menu(entries);
     let chosen = unsafe {
         SetMenuDefaultItem(menu, default_id, FALSE as u32);

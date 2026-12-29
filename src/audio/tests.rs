@@ -32,7 +32,7 @@ impl Rig {
             mapping: Mapping::new(1, 1),
             mapped: vec![0.0],
             rate: RATE,
-            meters: Arc::new(Meters::new()),
+            meters: Arc::new(Meters::default()),
         };
         Self { producer, side, sent: 0, heard: Vec::new() }
     }

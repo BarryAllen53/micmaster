@@ -1,28 +1,7 @@
 #![windows_subsystem = "windows"]
 
-mod audio;
-mod channels;
-mod config;
-mod dsp;
-mod gui;
-mod meters;
-mod params;
-mod power;
-mod presets;
-mod recorder;
-mod tray;
-mod updater;
-
+use micmaster::{gui, power, tray, updater};
 use std::path::PathBuf;
-
-macro_rules! local_tests {
-    () => {
-        #[cfg(all(test, local_tests))]
-        mod tests;
-    };
-}
-
-local_tests!();
 
 fn value_of<'a>(args: &'a [String], name: &str) -> Option<&'a String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1))

@@ -51,8 +51,10 @@ jobs:
           "$hash  micmaster-setup.exe" | Out-File -Encoding ascii dist/micmaster-setup.exe.sha256
       - name: Release notes
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $version = $tag.TrimStart("v")
           $lines = Get-Content CHANGELOG.md
           $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($version))\]").LineNumber

@@ -844,6 +844,20 @@ fn fx_sections(cfg: &Config) -> Vec<Section> {
     out
 }
 
+pub fn limit_to_ranges(cfg: &mut Config) {
+    for param in sections(cfg).iter().flat_map(|s| &s.params) {
+        let value = (param.get)(cfg);
+        let (min, max) = match param.kind {
+            Kind::Number { min, max, .. } => (min, max),
+            Kind::Choice(options) => (0.0, options.len() as f32 - 1.0),
+        };
+        let limited = value.clamp(min, max);
+        if limited != value {
+            (param.set)(cfg, limited);
+        }
+    }
+}
+
 pub fn sections(cfg: &Config) -> Vec<Section> {
     let mut out = vec![
         Section::new(

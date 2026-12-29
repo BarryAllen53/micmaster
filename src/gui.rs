@@ -387,7 +387,7 @@ impl App {
                 want_running: false,
                 problem: None,
                 retry_at: None,
-                meters: Arc::new(Meters::new()),
+                meters: Arc::new(Meters::default()),
                 bypass: Arc::new(AtomicBool::new(false)),
                 presets: Vec::new(),
             }),
@@ -874,7 +874,7 @@ impl App {
             let mut s = self.s.borrow_mut();
             s.engine = None;
             s.want_running = true;
-            s.meters = Arc::new(Meters::new());
+            s.meters = Arc::new(Meters::default());
             let r = Engine::start(&s.cfg, s.meters.clone(), s.bypass.clone());
             match r {
                 Ok(engine) => {

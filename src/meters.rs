@@ -51,8 +51,8 @@ pub struct Meters {
     pub xruns: AtomicU64,
 }
 
-impl Meters {
-    pub fn new() -> Self {
+impl Default for Meters {
+    fn default() -> Self {
         Self {
             input_db: AtomicF32::new(-120.0),
             output_db: AtomicF32::new(-120.0),

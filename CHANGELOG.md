@@ -4,6 +4,14 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
+### Security
+
+- **Settings and preset files are checked before use.** Values outside the range the window allows are moved to the nearest allowed value, so a damaged or crafted file can no longer ask for extreme gains or huge amounts of memory.
+- **An update archive has a size limit when it is unpacked**, so a crafted archive cannot fill the memory.
+- **Fuzz tests** feed random settings, typed values and update files to MicMaster on every pull request and every week.
+
 ### Added
 
 - **Opus recording.** *Begin Opus recording* in the window or in the menu of the notification area icon records the processed voice in stereo at 48 kHz, at 510 kbps by default. Files go to the *MicMaster* folder in your Music folder.
@@ -149,7 +157,8 @@ First public release.
 - Live status with levels, voice detection, gate state, detected tone and the reduction of every effect.
 - Settings that apply instantly and are saved automatically, with `--config` for separate profiles.
 
-[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/BarryAllen53/micmaster/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/BarryAllen53/micmaster/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/BarryAllen53/micmaster/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/BarryAllen53/micmaster/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/BarryAllen53/micmaster/compare/v1.4.0...v1.5.0

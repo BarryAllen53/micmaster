@@ -1,7 +1,10 @@
+use crate::params::limit_to_ranges;
 use crate::recorder::MAX_KBPS;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+const MAX_BANDS: usize = 16;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct DeviceRef {
@@ -1091,15 +1094,24 @@ impl Config {
             return Ok(None);
         }
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let value: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        let mut cfg: Config = serde_json::from_value(value.clone()).with_context(|| format!("parsing {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("parsing {}", path.display())).map(Some)
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let value: serde_json::Value = serde_json::from_str(text)?;
+        let mut cfg: Config = serde_json::from_value(value.clone())?;
         cfg.fx.normalize();
+        for bands in [&mut cfg.eq_corrective, &mut cfg.eq_tone, &mut cfg.eq_master] {
+            bands.truncate(MAX_BANDS);
+        }
+        cfg.dynamic_eq.bands.truncate(MAX_BANDS);
         if value.get("channels").is_none() {
             if let Some(n) = value.get("input_channel").and_then(|v| v.as_i64()).filter(|n| (0..=u8::MAX as i64).contains(n)) {
                 cfg.channels = ChannelMode::Single(n as u8);
             }
         }
-        Ok(Some(cfg))
+        limit_to_ranges(&mut cfg);
+        Ok(cfg)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
