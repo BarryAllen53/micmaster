@@ -65,7 +65,7 @@ jobs:
           $notes | Out-File -Encoding utf8 dist/notes.md
           "TAG=$tag" | Out-File -Encoding utf8 -Append $env:GITHUB_ENV
       - name: Publish
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5
         with:
           tag_name: ${{ env.TAG }}
           name: MicMaster ${{ env.TAG }}
