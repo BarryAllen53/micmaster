@@ -390,7 +390,7 @@ impl NoteTune {
             }
             at += hop;
         }
-        (count > 0).then(|| sum / count as f32)
+        (count > 0).then_some(sum / count as f32)
     }
 
     fn shift(&mut self, time: f64, f0: f32, track: &Track, fs: f32, dt: f32) -> f32 {
