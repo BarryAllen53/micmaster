@@ -334,11 +334,11 @@ impl Chain {
             self.breath.process(s, self.gate.silence_samples);
             st.breath_active |= self.breath.active;
             self.leveler.process(s, self.gate.open && vad > 0.8);
-            self.eq_corrective.process(s);
             let speaking = self.gate.open && vad > 0.6;
+            self.auto_tone.process(s, speaking);
+            self.eq_corrective.process(s);
             self.smart.process(s, speaking, !self.gate.open && vad < 0.3);
             self.resonance.process(s, speaking);
-            self.auto_tone.process(s, speaking);
             self.dynamic_eq.process(s);
             st.dyn_gr = st.dyn_gr.max(self.dynamic_eq.max_reduction_db);
             self.compressor.process(s);
@@ -348,10 +348,10 @@ impl Chain {
             self.eq_tone.process(s);
             self.multiband.process(s);
             st.mb_gr = st.mb_gr.max(self.multiband.max_reduction_db());
-            self.de_esser.process(s);
-            st.deess_gr = st.deess_gr.max(self.de_esser.reduction_db);
             self.exciter.process(s);
             self.saturator.process(s);
+            self.de_esser.process(s);
+            st.deess_gr = st.deess_gr.max(self.de_esser.reduction_db);
             self.eq_master.process(s);
             self.master_multiband.process(s);
             st.master_gr = st.master_gr.max(self.master_multiband.max_reduction_db());
@@ -569,6 +569,7 @@ impl Processor {
         m.noise_reduction_db.set(st.nr_db);
         m.guard_gr.set(st.guard_gr);
         m.hum_hz.set(self.chain.noise.hum_hz());
+        m.room_t60.set(self.chain.noise.room_t60());
         m.multiband_gr.set(st.mb_gr);
         m.limiter_gr.set(st.lim_gr);
         m.pop_gr.set(st.pop_gr);
@@ -584,9 +585,10 @@ impl Processor {
         m.resonance_db.set(self.chain.resonance.worst_db);
         let tone = &self.chain.auto_tone;
         m.tone_active.set(if tone.is_measuring() { 1.0 } else { 0.0 });
-        let (detected, target) = self.rack.tune().unwrap_or((0.0, 0.0));
+        let (detected, target, key) = self.rack.tune().unwrap_or((0.0, 0.0, -1.0));
         m.tune_detected.set(detected);
         m.tune_target.set(target);
+        m.tune_key.set(key);
         for i in 0..4 {
             m.tone_detected[i].set(tone.detected_db(i));
             m.tone_correction[i].set(tone.corrections_db[i]);

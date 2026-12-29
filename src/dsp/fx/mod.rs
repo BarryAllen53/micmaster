@@ -1,22 +1,24 @@
 mod color;
+mod detect;
 mod gritty;
 mod modfx;
-mod psola;
 mod reverb;
+mod scale;
 mod spatial;
+mod tune;
 mod vocoder;
 
 use crate::config::FxCfg;
 use color::{Bass, Chorus, Echo, Robot, Telephone};
 use gritty::{Bitcrusher, Harmonizer, Octaver, Overdrive, Tape};
 use modfx::{AutoPan, AutoWah, Doubler, Flanger, Phaser, TranceGate, Tremolo, Underwater, Vibrato};
-use psola::Shifter;
 use reverb::Reverb;
 use spatial::Spatial;
 use std::any::Any;
+use tune::Shifter;
 use vocoder::Vocoder;
 
-pub use psola::SCALE_NAMES;
+pub use scale::{KEY_NAMES, SCALE_NAMES};
 
 const SOFT_KNEE: f32 = 0.9;
 const DUCK_ATTACK_MS: f32 = 4.0;
@@ -217,6 +219,7 @@ fn soften(x: f32) -> f32 {
 }
 
 struct Lane {
+    note_tune: Option<Shifter>,
     autotune: Option<Shifter>,
     pitch: Option<Shifter>,
     robot: Option<Robot>,
@@ -229,6 +232,7 @@ struct Lane {
 impl Lane {
     fn new(cfg: &FxCfg, fs: f32) -> Self {
         Self {
+            note_tune: cfg.note_tune.enabled.then(|| Shifter::note_tune(fs, &cfg.note_tune)),
             autotune: cfg.autotune.enabled.then(|| Shifter::autotune(fs, &cfg.autotune)),
             pitch: cfg.pitch.enabled.then(|| Shifter::voice(fs, cfg.pitch.semitones, cfg.pitch.formant)),
             robot: cfg.robot.enabled.then(|| Robot::new(fs, &cfg.robot)),
@@ -240,7 +244,8 @@ impl Lane {
     }
 
     fn is_empty(&self) -> bool {
-        self.autotune.is_none()
+        self.note_tune.is_none()
+            && self.autotune.is_none()
             && self.pitch.is_none()
             && self.robot.is_none()
             && self.vocoder.is_none()
@@ -250,6 +255,9 @@ impl Lane {
     }
 
     fn adopt(&mut self, old: &Lane) {
+        if let (Some(a), Some(b)) = (&mut self.note_tune, &old.note_tune) {
+            a.adopt(b);
+        }
         if let (Some(a), Some(b)) = (&mut self.autotune, &old.autotune) {
             a.adopt(b);
         }
@@ -277,6 +285,9 @@ impl Lane {
 
     #[inline]
     fn process(&mut self, mut m: f32) -> f32 {
+        if let Some(s) = &mut self.note_tune {
+            m = s.process(m);
+        }
         if let Some(s) = &mut self.autotune {
             m = s.process(m);
         }
@@ -377,8 +388,8 @@ impl Rack {
         self.follower = old.follower;
     }
 
-    pub fn tune(&self) -> Option<(f32, f32)> {
-        self.lanes.first().and_then(|l| l.autotune.as_ref()).map(|a| a.readout())
+    pub fn tune(&self) -> Option<(f32, f32, f32)> {
+        self.lanes.first().and_then(|l| l.autotune.as_ref().or(l.note_tune.as_ref())).map(|a| a.readout())
     }
 
     pub fn process(&mut self, input: &[f32], out: &mut [f32]) {

@@ -36,8 +36,8 @@ impl Exciter {
         }
         for ((v, pre), post) in x.iter_mut().zip(self.pre.iter_mut()).zip(self.post.iter_mut()) {
             let h = pre.process(*v);
-            let sat = ((self.drive * (h * 4.0 + BIAS)).tanh() - self.offset) * self.norm * 0.25;
-            *v += self.mix * post.process(sat);
+            let harmonics = ((self.drive * (h * 4.0 + BIAS)).tanh() - self.offset) * self.norm * 0.25 - h;
+            *v += self.mix * post.process(harmonics);
         }
     }
 }

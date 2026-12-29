@@ -1,5 +1,5 @@
 use super::filters::Biquad;
-use super::{db_to_lin, mean, time_coef};
+use super::{db_to_lin, time_coef};
 use crate::config::AutoMasterCfg;
 
 const LEVEL_MS: f32 = 600.0;
@@ -7,6 +7,11 @@ const SLEW: f32 = 0.012;
 const QUIET_POWER: f32 = 1e-8;
 const LOW_SHELF_HZ: f32 = 110.0;
 const HIGH_SHELF_HZ: f32 = 9000.0;
+const K_SHELF_HZ: f32 = 1681.97;
+const K_SHELF_DB: f32 = 4.0;
+const K_SHELF_Q: f32 = 0.7072;
+const K_HIGH_PASS_HZ: f32 = 38.14;
+const K_HIGH_PASS_Q: f32 = 0.5003;
 
 pub struct AutoMaster {
     enabled: bool,
@@ -19,6 +24,7 @@ pub struct AutoMaster {
     down: f32,
     power: f32,
     filters: Vec<[Biquad; 2]>,
+    weighting: Vec<[Biquad; 2]>,
     tone: [f32; 2],
     pub gain_db: f32,
 }
@@ -37,6 +43,7 @@ impl AutoMaster {
             down: 1.0 - time_coef(fs, speed * 0.5),
             power: 0.0,
             filters: vec![[Biquad::low_shelf(fs, LOW_SHELF_HZ, 0.7, 0.0), Biquad::high_shelf(fs, HIGH_SHELF_HZ, 0.7, 0.0)]; channels],
+            weighting: vec![[Biquad::high_shelf(fs, K_SHELF_HZ, K_SHELF_Q, K_SHELF_DB), Biquad::highpass(fs, K_HIGH_PASS_HZ, K_HIGH_PASS_Q)]; channels],
             tone: [0.0; 2],
             gain_db: 0.0,
         }
@@ -46,6 +53,9 @@ impl AutoMaster {
         self.power = old.power;
         self.gain_db = old.gain_db;
         self.tone = old.tone;
+        for (w, o) in self.weighting.iter_mut().zip(old.weighting.iter()) {
+            *w = *o;
+        }
         self.reshape();
     }
 
@@ -76,9 +86,9 @@ impl AutoMaster {
         if !self.enabled {
             return;
         }
-        let m = mean(x);
+        let weighted = x.iter().zip(self.weighting.iter_mut()).map(|(v, [shelf, hp])| hp.process(shelf.process(*v)).powi(2)).sum::<f32>() / x.len().max(1) as f32;
         if speaking {
-            self.power = self.level_coef * self.power + (1.0 - self.level_coef) * m * m;
+            self.power = self.level_coef * self.power + (1.0 - self.level_coef) * weighted;
             if self.power > QUIET_POWER {
                 let level_db = 10.0 * self.power.log10();
                 let want = (self.target_db - level_db).clamp(-self.max_db, self.max_db);

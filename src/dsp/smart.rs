@@ -29,6 +29,7 @@ const BANDS: usize = 7;
 const EDGES: [(f32, f32); BANDS] = [(40.0, 120.0), (120.0, 300.0), (300.0, 800.0), (800.0, 2500.0), (2500.0, 5000.0), (5000.0, 9000.0), (9000.0, 16000.0)];
 const REFERENCE: usize = 3;
 const FILTERS: usize = 6;
+const HPF_BELOW_F0: f32 = 0.7;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mic {
@@ -82,29 +83,15 @@ struct Profile {
 pub fn mic_from_name(name: &str) -> Option<Mic> {
     let n = name.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if any(&["hands-free", "handsfree", "hfp", "bluetooth", "ag audio", "sco"]) {
+    let word = |words: &[&str]| n.split(|c: char| !c.is_alphanumeric()).any(|t| words.contains(&t));
+    if any(&["hands-free", "handsfree", "bluetooth", "ag audio"]) || word(&["hfp", "sco"]) {
         Some(Mic::Narrowband)
     } else if any(&["headset", "headphone", "earphone", "earbud", "airpods", "buds", "arctis", "kraken", "hyperx cloud", "virtuoso", "gaming"]) {
         Some(Mic::Headset)
-    } else if any(&[
-        "condenser",
-        "yeti",
-        "at2020",
-        "nt-usb",
-        "snowball",
-        "seiren",
-        "quadcast",
-        "fifine",
-        "maono",
-        "rode",
-        "podcaster",
-        "usb microphone",
-        "usb mic",
-        "studio",
-    ]) {
-        Some(Mic::Condenser)
-    } else if any(&["sm58", "sm57", "sm7", "podmic", "procaster", "re20", "mv7", "q2u", "atr2100", "dynamic"]) {
+    } else if any(&["sm58", "sm57", "sm7", "podmic", "procaster", "podcaster", "re20", "mv7", "q2u", "atr2100", "dynamic"]) {
         Some(Mic::Dynamic)
+    } else if any(&["condenser", "yeti", "at2020", "nt-usb", "snowball", "seiren", "quadcast", "fifine", "maono", "rode", "usb microphone", "usb mic"]) {
+        Some(Mic::Condenser)
     } else if any(&["array", "built-in", "builtin", "internal", "integrated", "webcam", "camera", "laptop", "smart sound", "dmic", "digital mic"]) {
         Some(Mic::Laptop)
     } else {
@@ -342,8 +329,9 @@ impl SmartMix {
         let s = self.strength;
         let f0 = self.f0();
         let hpf_register = if self.follow_register && f0 > 0.0 { (f0 * 0.4).min(60.0) } else { 0.0 };
+        let hpf = 45.0 + s * (hpf_register + p.hpf);
         [
-            45.0 + s * (hpf_register + p.hpf),
+            if f0 > 0.0 { hpf.min((f0 * HPF_BELOW_F0).max(45.0)) } else { hpf },
             s * (p.mud - 1.5 * low + 0.4 * high),
             s * (p.body - 0.8 * low + 1.2 * high),
             s * (p.presence + 2.0 * low - 1.2 * high),

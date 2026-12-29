@@ -231,11 +231,12 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
     Ok(c)
 }
 
-fn hum_report(hz: f32) -> String {
-    if hz > 0.0 {
-        format!("Mains hum at {hz:.0} Hz is being removed.")
+fn hum_report(hz: f32, t60: f32) -> String {
+    let hum = if hz > 0.0 { format!("Mains hum at {hz:.0} Hz is being removed.") } else { "No mains hum detected.".to_string() };
+    if t60 > 0.0 {
+        format!("{hum} Room echo time measured at about {:.0} ms.", t60 * 1000.0)
     } else {
-        "No mains hum detected.".to_string()
+        hum
     }
 }
 
@@ -321,7 +322,7 @@ fn tune_report(m: &Meters, enabled: bool) -> String {
     }
     let (sung, target) = (m.tune_detected.get(), m.tune_target.get());
     if sung <= 0.0 {
-        return "\r\nAutotune: no pitched voice detected.".to_string();
+        return "\r\nPitch correction: no pitched voice detected.".to_string();
     }
     let cents = ((sung - sung.round()) * 100.0).round() as i32;
     let off = match cents {
@@ -329,7 +330,14 @@ fn tune_report(m: &Meters, enabled: bool) -> String {
         c if c > 0 => format!("{c} cents sharp"),
         c => format!("{} cents flat", -c),
     };
-    format!("\r\nAutotune: you sing {} ({off}), corrected to {}.", note_name(sung), note_name(target))
+    let key = m.tune_key.get();
+    let key_text = if key >= 0.0 {
+        let k = key.round() as usize;
+        format!(" Key found from your singing: {} {}.", NOTE_NAMES[k % 12], if k >= 12 { "minor" } else { "major" })
+    } else {
+        String::new()
+    };
+    format!("\r\nPitch correction: you sing {} ({off}), corrected to {}.{key_text}", note_name(sung), note_name(target))
 }
 
 fn cable_hint(outputs: &[DeviceRef]) -> Option<usize> {
@@ -527,7 +535,7 @@ impl App {
             (
                 s.want_running,
                 s.bypass.load(Ordering::Relaxed),
-                s.cfg.noise_suppression.enabled || s.cfg.noise_reduction.enabled,
+                s.cfg.noise_reduction.enabled,
                 s.cfg.preset.clone(),
                 s.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
             )
@@ -594,8 +602,10 @@ impl App {
     fn set_noise_reduction(&self, on: bool) {
         {
             let mut s = self.s.borrow_mut();
-            s.cfg.noise_suppression.enabled = on;
             s.cfg.noise_reduction.enabled = on;
+            if !on {
+                s.cfg.noise_suppression.enabled = false;
+            }
         }
         self.fill_effects(self.current_section());
         self.push_change(false);
@@ -1048,7 +1058,12 @@ impl App {
         let preset = if s.cfg.preset.is_empty() { "custom settings".to_string() } else { s.cfg.preset.clone() };
         let mut text = format!("{state}{bypass}\r\nPreset: {preset}.\r\n{}", self.update_text());
         if s.engine.is_some() {
-            let tone_text = format!("{}{}{}", tone_report(m, s.cfg.auto_tone.enabled), mix_report(m, &s.cfg), tune_report(m, s.cfg.fx.autotune.enabled));
+            let tone_text = format!(
+                "{}{}{}",
+                tone_report(m, s.cfg.auto_tone.enabled),
+                mix_report(m, &s.cfg),
+                tune_report(m, s.cfg.fx.autotune.enabled || s.cfg.fx.note_tune.enabled)
+            );
             text.push_str(&format!(
                 "\r\nInput level {:.0} dB, output level {:.0} dB.\r\nVoice detected: {} ({:.0} percent). Gate {}. Breath and mouth noise reducer {}. Background noise reduced by {:.1} dB. {}\r\n{}\r\nReductions: pop filter {:.1} dB, dynamic EQ {:.1} dB, peak compressor {:.1} dB, opto compressor {:.1} dB, multiband {:.1} dB, mastering multiband {:.1} dB, background noise guard {:.1} dB, limiter {:.1} dB, de-esser {:.1} dB, clipper {:.1} dB. Leveler gain {:+.1} dB, auto master gain {:+.1} dB.\r\nBuffer {:.0} ms. Audio glitches since start: {}.",
                 m.input_db.get().max(-99.0),
@@ -1058,7 +1073,7 @@ impl App {
                 if m.gate_open.get() > 0.5 { "open" } else { "closed" },
                 if m.breath.get() > 0.5 { "reducing a sound" } else { "idle" },
                 m.noise_reduction_db.get(),
-                hum_report(m.hum_hz.get()),
+                hum_report(m.hum_hz.get(), m.room_t60.get()),
                 tone_text,
                 m.pop_gr.get(),
                 m.dynamic_eq_gr.get(),

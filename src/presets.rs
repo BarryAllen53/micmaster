@@ -26,6 +26,7 @@ fn studio(_: &mut Config) {}
 fn natural(c: &mut Config) {
     c.compressor.threshold_db = -16.0;
     c.compressor.ratio = 2.5;
+    c.compressor.attack_ms = 10.0;
     c.opto.enabled = false;
     c.exciter.enabled = false;
     c.saturation.enabled = false;
@@ -43,7 +44,7 @@ fn natural(c: &mut Config) {
 
 fn broadcast(c: &mut Config) {
     c.compressor.threshold_db = -18.0;
-    c.compressor.ratio = 6.0;
+    c.compressor.ratio = 5.0;
     c.compressor.makeup_db = 3.0;
     c.opto.ratio = 4.0;
     c.opto.mix = 0.9;
@@ -51,7 +52,7 @@ fn broadcast(c: &mut Config) {
     c.saturation.mix = 0.25;
     c.de_esser.max_reduction_db = 12.0;
     c.auto_master.target_db = -17.0;
-    let gains = [3.0, 4.0, 4.0];
+    let gains = [2.5, 3.0, 2.5];
     for (b, g) in c.eq_tone.iter_mut().zip(gains) {
         b.gain_db = g;
     }
@@ -69,6 +70,7 @@ fn headset(c: &mut Config) {
 
 fn noisy_room(c: &mut Config) {
     c.high_pass.freq = 120.0;
+    c.noise_suppression.enabled = true;
     c.noise_reduction.noise_reduction_db = 25.0;
     c.noise_reduction.reverb_reduction = 0.8;
     c.gate.threshold_db = -45.0;
@@ -76,9 +78,13 @@ fn noisy_room(c: &mut Config) {
     c.breath.reduction_db = 40.0;
     c.noise_guard.margin_db = 14.0;
     c.noise_guard.max_reduction_db = 25.0;
+    c.leveler.max_boost_db = 10.0;
+    c.auto_master.max_gain_db = 4.0;
+    c.exciter.enabled = false;
 }
 
 fn clean(c: &mut Config) {
+    c.noise_suppression.enabled = true;
     c.leveler.enabled = false;
     c.auto_tone.enabled = false;
     c.dynamic_eq.enabled = false;

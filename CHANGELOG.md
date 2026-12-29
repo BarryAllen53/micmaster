@@ -4,6 +4,31 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- **New noise reducer, written from scratch.** It follows the IMCRA and OMLSA methods from speech enhancement research. It keeps learning the background noise even while you talk, judges for every frequency whether your voice is there, and removes the noise with a log-spectral gain that leaves no watery or robotic artifacts. In a test with steady noise 13 dB below the voice, it lowered the noise in the pauses by 15.5 dB and changed the voice level by only 0.3 dB. When the noise suddenly got 12 dB louder, it was back to 15 dB of reduction within the first second; the old reducer managed 5.6 dB. It adds about 21 ms of delay.
+- **Room echo reduction that measures your room.** It estimates the late reverberation of the room from the sound itself and measures the echo time (RT60) from how your voice dies away after each phrase. The status box shows the measured echo time.
+- **Note correction in the style of Melodyne.** It listens ahead, splits your singing into notes and moves each whole note onto the scale, so vibrato, scoops and expression inside the note stay as sung. It has pitch center, pitch drift, vibrato, note transition and look-ahead controls. In tests every note of a melody landed within 3 cents and the singer's vibrato was kept.
+- **Automatic key.** Note correction and autotune can find the key of your song from the notes you sing, and the status box shows it. It decides by which seven notes you use rather than by the home note, so it does not confuse keys a fifth apart, such as G major and D major. When two keys fit equally well, the notes of both are allowed. Notes from outside the key that you sing often, such as the raised seventh in a minor song, become part of the scale, and an outside note you sing within about 30 cents is kept as you meant it. In tests with songs in G major, B major and E minor, sung with scoops, vibrato and up to 35 cents of error, every note landed on the right note.
+- **Pitch correction fixes.** Two notes a semitone apart, sung close together in pitch, were merged into one note and corrected to a pitch between them. Autotune mistook the singer's own vibrato for a slide and stopped correcting, and after a scoop into a note it corrected against a pitch it had not caught up with yet, so notes came out up to half a semitone off. All three are fixed.
+- **Flex-tune and natural vibrato** in autotune. Flex-tune leaves notes sung far from the scale alone, and natural vibrato keeps your own vibrato even with an instant retune speed.
+
+### Changed
+
+- **Autotune rebuilt from scratch.** Pitch is now detected with the McLeod method and shifted with pitch-synchronous overlap-add, with grains aligned to the waveform, so the voice keeps its tone and no warble is added. Humanize now keeps the natural drift of long notes, and slide protection only steps aside for real slides, not for vibrato. In a test a slide stayed within 7 cents of the sung pitch, against 44 cents with the protection off. Delay is 16 ms for a high voice, 28 ms for a medium voice and 35 ms on the wide range.
+- **AI noise suppression (RNNoise) is now off by default.** The new noise reducer handles ordinary background noise with better sound quality. RNNoise is still there as extra help for loud changing noise such as keyboards and traffic, and the Noisy room and Clean presets turn it on. The quick noise reduction switch now switches the new reducer.
+- The pitch tracker and the noise reducer use a faster real-signal FFT, and pitch marks are placed with a coarse-to-fine search, so pitch effects use about half the processor time they did.
+- **Auto master measures loudness the way streaming services do.** It now uses the K-weighting of ITU-R BS.1770 (the curve behind LUFS) and averages the power of every channel, so the default target of -19 matches the usual -19 LUFS for mono speech, and a stereo microphone with out-of-phase channels is no longer read as too quiet.
+- **Stages no longer fight each other.** Auto tone balance now runs before the corrective EQ and smart mix, so it corrects the microphone and room instead of undoing the corrective EQ and the voice-pitch shaping of smart mix. The de-esser now runs after the exciter and saturation, so it also catches the sibilance they add.
+- **The exciter adds only harmonics.** It used to add a plain treble boost as well, which stacked with the tone EQ and made the voice harsh.
+- **Gentler peak compressor.** The default is now 3 to 1 with a 5 ms attack and 120 ms release instead of 4 to 1, 2 ms and 60 ms, which keeps consonants clear and stops low voices from distorting and pumping.
+- **Smart mix keeps the fundamental of a low voice.** Its low cut now stays below 70 percent of your voice pitch.
+- **Presets:** Broadcast voice has less presence and air boost (3 and 2.5 dB instead of 4 and 4) and a 5 to 1 compressor. Natural voice uses a 10 ms compressor attack. Noisy room turns the exciter off and limits automatic boosts, so background noise is not brought up.
+
+### Fixed
+
+- The RØDE PodMic and Podcaster were recognised as condenser microphones; dynamic microphones are now checked first. Device names that only contain "studio", or a word that merely contains "sco", are no longer taken as a known microphone type.
+
 ## [1.6.1] - 2026-12-08
 
 ### Fixed

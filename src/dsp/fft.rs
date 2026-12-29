@@ -54,3 +54,70 @@ impl Fft {
         }
     }
 }
+
+pub struct RealFft {
+    n: usize,
+    half: Fft,
+    cos: Vec<f32>,
+    sin: Vec<f32>,
+}
+
+impl RealFft {
+    pub fn new(n: usize) -> Self {
+        assert!(n.is_power_of_two() && n >= 4);
+        let quarter = n / 4;
+        let cos = (0..=quarter).map(|k| (2.0 * PI * k as f64 / n as f64).cos() as f32).collect();
+        let sin = (0..=quarter).map(|k| (2.0 * PI * k as f64 / n as f64).sin() as f32).collect();
+        Self { n, half: Fft::new(n / 2), cos, sin }
+    }
+
+    pub fn bins(&self) -> usize {
+        self.n / 2 + 1
+    }
+
+    pub fn forward(&self, x: &[f32], re: &mut [f32], im: &mut [f32]) {
+        let m = self.n / 2;
+        for i in 0..m {
+            re[i] = x[2 * i];
+            im[i] = x[2 * i + 1];
+        }
+        self.half.run(&mut re[..m], &mut im[..m], false);
+        re[m] = re[0];
+        im[m] = im[0];
+        for k in 0..=m / 2 {
+            let j = m - k;
+            let (ar, ai, br, bi) = (re[k], im[k], re[j], im[j]);
+            let (er, ei) = (0.5 * (ar + br), 0.5 * (ai - bi));
+            let (or, oi) = (0.5 * (ai + bi), -0.5 * (ar - br));
+            let (wr, wi) = (self.cos[k], -self.sin[k]);
+            let (tr, ti) = (wr * or - wi * oi, wr * oi + wi * or);
+            re[k] = er + tr;
+            im[k] = ei + ti;
+            re[j] = er - tr;
+            im[j] = -(ei - ti);
+        }
+    }
+
+    pub fn inverse(&self, re: &mut [f32], im: &mut [f32], x: &mut [f32]) {
+        let m = self.n / 2;
+        for k in 0..=m / 2 {
+            let j = m - k;
+            let (ar, ai, br, bi) = (re[k], im[k], re[j], im[j]);
+            let (er, ei) = (0.5 * (ar + br), 0.5 * (ai - bi));
+            let (dr, di) = (0.5 * (ar - br), 0.5 * (ai + bi));
+            let (wr, wi) = (self.cos[k], self.sin[k]);
+            let (or, oi) = (dr * wr - di * wi, dr * wi + di * wr);
+            re[k] = er - oi;
+            im[k] = ei + or;
+            if j != k {
+                re[j] = er + oi;
+                im[j] = or - ei;
+            }
+        }
+        self.half.run(&mut re[..m], &mut im[..m], true);
+        for i in 0..m {
+            x[2 * i] = re[i];
+            x[2 * i + 1] = im[i];
+        }
+    }
+}

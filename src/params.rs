@@ -1,5 +1,5 @@
 use crate::config::{ChannelMode, CompressorCfg, Config, DynBand, EqBand, EqKind, FxCfg, ReverbCfg, REVERB_PRESETS};
-use crate::dsp::fx::SCALE_NAMES;
+use crate::dsp::fx::{KEY_NAMES, SCALE_NAMES};
 use crate::dsp::smart::MIC_CHOICES;
 
 type Getter = Box<dyn Fn(&Config) -> f32>;
@@ -353,52 +353,51 @@ fn percent(name: &str, get: fn(&Config) -> f32, set: fn(&mut Config, f32)) -> Pa
 
 const AUTOTUNE_STYLES: &[&str] = &[
     "Custom (your own settings)",
-    "Natural (transparent, keeps expression)",
+    "Natural (transparent, keeps your vibrato and drift)",
     "Pop (tight and polished)",
     "Hard (instant, robotic effect)",
     "Singing with ornaments (keeps slides and vibrato, for makam and arabesque)",
 ];
-const AUTOTUNE_PRESETS: [(f32, f32, f32, f32, f32); 4] =
-    [(120.0, 0.6, 20.0, 1.0, 1.0), (35.0, 0.25, 5.0, 0.8, 1.0), (0.0, 0.0, 0.0, 0.5, 1.0), (90.0, 0.8, 30.0, 1.0, 0.8)];
+const AUTOTUNE_PRESETS: [(f32, f32, f32, f32, f32, f32); 4] =
+    [(60.0, 0.5, 0.0, 1.0, 1.0, 1.0), (20.0, 0.2, 0.0, 0.8, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0, 1.0, 0.0), (90.0, 0.7, 60.0, 1.0, 0.85, 1.0)];
 const VOICE_TYPES: &[&str] = &["Automatic (wide range)", "Low voice (bass, baritone)", "Medium voice (tenor, alto)", "High voice (soprano, lowest delay)"];
 
 fn autotune_style(c: &Config) -> f32 {
     let a = &c.fx.autotune;
     AUTOTUNE_PRESETS
         .iter()
-        .position(|&(retune, humanize, tolerance, glide, strength)| {
+        .position(|&(retune, humanize, flex, glide, strength, vibrato)| {
             (a.strength - strength).abs() < 0.005
                 && (a.retune_ms - retune).abs() < 0.5
                 && (a.humanize - humanize).abs() < 0.005
-                && (a.tolerance_cents - tolerance).abs() < 0.5
+                && (a.flex_tune_cents - flex).abs() < 0.5
                 && (a.glide_keep - glide).abs() < 0.005
+                && (a.natural_vibrato - vibrato).abs() < 0.005
         })
         .map_or(0.0, |i| i as f32 + 1.0)
 }
 
 fn set_autotune_style(c: &mut Config, v: f32) {
-    if let Some(&(retune, humanize, tolerance, glide, strength)) = (v.round() as usize).checked_sub(1).and_then(|i| AUTOTUNE_PRESETS.get(i)) {
+    if let Some(&(retune, humanize, flex, glide, strength, vibrato)) = (v.round() as usize).checked_sub(1).and_then(|i| AUTOTUNE_PRESETS.get(i)) {
         let a = &mut c.fx.autotune;
         a.strength = strength;
         a.glide_keep = glide;
         a.retune_ms = retune;
         a.humanize = humanize;
-        a.tolerance_cents = tolerance;
+        a.flex_tune_cents = flex;
+        a.natural_vibrato = vibrato;
     }
 }
 
-fn note_flag(i: usize) -> Param {
+fn note_flag(prefix: &str, i: usize, get: fn(&Config) -> u16, set: fn(&mut Config, u16)) -> Param {
     Param::choice(
-        &format!("Custom scale: allow {}", NOTES[i]),
+        &format!("{prefix}: allow {}", NOTES[i]),
         ON_OFF,
-        Box::new(move |c| (c.fx.autotune.custom_notes >> i & 1) as f32),
+        Box::new(move |c| (get(c) >> i & 1) as f32),
         Box::new(move |c, v| {
             let bit = 1u16 << i;
-            if v >= 0.5 {
-                c.fx.autotune.custom_notes |= bit;
-            } else {
-                c.fx.autotune.custom_notes &= !bit;
-            }
+            let notes = get(c);
+            set(c, if v >= 0.5 { notes | bit } else { notes & !bit });
         }),
     )
 }
@@ -406,7 +405,7 @@ fn note_flag(i: usize) -> Param {
 fn autotune_params() -> Vec<Param> {
     let mut out = vec![
         Param::choice(
-            "Style (sets correction, retune speed, humanize, natural zone and slide protection)",
+            "Style (sets correction, retune speed, humanize, flex-tune, natural vibrato and slide protection)",
             AUTOTUNE_STYLES,
             Box::new(autotune_style),
             Box::new(set_autotune_style),
@@ -417,21 +416,82 @@ fn autotune_params() -> Vec<Param> {
             Box::new(|c| c.fx.autotune.voice as f32),
             Box::new(|c, v| c.fx.autotune.voice = v.round() as u8),
         ),
-        Param::choice("Key (the tonic or karar note of the scale)", NOTES, Box::new(|c| c.fx.autotune.key as f32), Box::new(|c, v| c.fx.autotune.key = v.round() as u8)),
-        Param::choice("Scale", SCALE_NAMES, Box::new(|c| c.fx.autotune.scale as f32), Box::new(|c, v| c.fx.autotune.scale = v.round() as u8)),
+        Param::choice(
+            "Key (the tonic or karar note of the scale)",
+            KEY_NAMES,
+            Box::new(|c| c.fx.autotune.key as f32),
+            Box::new(|c, v| c.fx.autotune.key = v.round() as u8),
+        ),
+        Param::choice(
+            "Scale (not used when the key is automatic)",
+            SCALE_NAMES,
+            Box::new(|c| c.fx.autotune.scale as f32),
+            Box::new(|c, v| c.fx.autotune.scale = v.round() as u8),
+        ),
         num!("Fine tune of the key", -50.0, 50.0, "cents", 0, |c| c.fx.autotune.tonic_cents),
+        num!("Retune speed (0 is instant and robotic, higher is more natural)", 0.0, 400.0, "ms", 0, |c| c.fx.autotune.retune_ms),
+        percent("Humanize (long notes keep their natural drift)", |c| c.fx.autotune.humanize, |c, v| c.fx.autotune.humanize = v),
+        num!("Flex-tune (only notes this close to the target are corrected, 0 corrects every note)", 0.0, 300.0, "cents", 0, |c| c.fx.autotune.flex_tune_cents),
+        Param::number(
+            "Natural vibrato (100 keeps your vibrato, 0 removes it, 200 doubles it)",
+            0.0,
+            200.0,
+            "percent",
+            0,
+            Box::new(|c| c.fx.autotune.natural_vibrato * 100.0),
+            Box::new(|c, v| c.fx.autotune.natural_vibrato = v / 100.0),
+        ),
         percent("Correction amount", |c| c.fx.autotune.strength, |c, v| c.fx.autotune.strength = v),
         percent("Slide protection (leaves slides, glides and ornaments alone)", |c| c.fx.autotune.glide_keep, |c, v| c.fx.autotune.glide_keep = v),
-        num!("Retune speed (0 is instant and robotic, higher is more natural)", 0.0, 1000.0, "ms", 0, |c| c.fx.autotune.retune_ms),
-        percent("Humanize (how much of your natural vibrato and drift is kept)", |c| c.fx.autotune.humanize, |c, v| c.fx.autotune.humanize = v),
-        num!("Natural zone (pitch this close to a note is corrected only a little)", 0.0, 100.0, "cents", 0, |c| c.fx.autotune.tolerance_cents),
         num!("Added vibrato depth (0 adds none)", 0.0, 100.0, "cents", 0, |c| c.fx.autotune.vibrato_cents),
         num!("Added vibrato speed", 0.5, 10.0, "Hz", 1, |c| c.fx.autotune.vibrato_rate_hz),
         num!("Formant shift (positive sounds smaller, negative sounds bigger)", -6.0, 6.0, "semitones", 1, |c| c.fx.autotune.formant),
         num!("Transpose after correction", -12.0, 12.0, "semitones", 1, |c| c.fx.autotune.transpose),
         num!("Tuning of A (concert pitch)", 400.0, 480.0, "Hz", 1, |c| c.fx.autotune.reference_hz),
     ];
-    out.extend((0..12).map(note_flag));
+    out.extend((0..12).map(|i| note_flag("Custom scale", i, |c| c.fx.autotune.custom_notes, |c, v| c.fx.autotune.custom_notes = v)));
+    out
+}
+
+fn note_tune_params() -> Vec<Param> {
+    let mut out = vec![
+        Param::choice(
+            "Voice type (a higher voice means less delay)",
+            VOICE_TYPES,
+            Box::new(|c| c.fx.note_tune.voice as f32),
+            Box::new(|c, v| c.fx.note_tune.voice = v.round() as u8),
+        ),
+        Param::choice(
+            "Key (the tonic or karar note of the scale)",
+            KEY_NAMES,
+            Box::new(|c| c.fx.note_tune.key as f32),
+            Box::new(|c, v| c.fx.note_tune.key = v.round() as u8),
+        ),
+        Param::choice(
+            "Scale (not used when the key is automatic)",
+            SCALE_NAMES,
+            Box::new(|c| c.fx.note_tune.scale as f32),
+            Box::new(|c, v| c.fx.note_tune.scale = v.round() as u8),
+        ),
+        num!("Fine tune of the key", -50.0, 50.0, "cents", 0, |c| c.fx.note_tune.tonic_cents),
+        percent("Pitch center (moves each whole note onto the scale)", |c| c.fx.note_tune.pitch_center, |c, v| c.fx.note_tune.pitch_center = v),
+        percent("Pitch drift correction (steadies slow wandering inside a note)", |c| c.fx.note_tune.pitch_drift, |c, v| c.fx.note_tune.pitch_drift = v),
+        Param::number(
+            "Vibrato (100 keeps your vibrato, 0 removes it, 200 doubles it)",
+            0.0,
+            200.0,
+            "percent",
+            0,
+            Box::new(|c| c.fx.note_tune.vibrato * 100.0),
+            Box::new(|c, v| c.fx.note_tune.vibrato = v / 100.0),
+        ),
+        num!("Note transition (how smoothly one note glides into the next)", 0.0, 300.0, "ms", 0, |c| c.fx.note_tune.transition_ms),
+        num!("Look-ahead (more hears each note better but adds delay)", 40.0, 400.0, "ms", 0, |c| c.fx.note_tune.lookahead_ms),
+        num!("Formant shift (positive sounds smaller, negative sounds bigger)", -6.0, 6.0, "semitones", 1, |c| c.fx.note_tune.formant),
+        num!("Transpose after correction", -12.0, 12.0, "semitones", 1, |c| c.fx.note_tune.transpose),
+        num!("Tuning of A (concert pitch)", 400.0, 480.0, "Hz", 1, |c| c.fx.note_tune.reference_hz),
+    ];
+    out.extend((0..12).map(|i| note_flag("Custom scale", i, |c| c.fx.note_tune.custom_notes, |c, v| c.fx.note_tune.custom_notes = v)));
     out
 }
 
@@ -471,7 +531,16 @@ fn reverb_sections(cfg: &Config) -> Vec<Section> {
 
 fn fx_sections(cfg: &Config) -> Vec<Section> {
     let mut out = vec![
-        toggle!(Section::new("FX autotune (pitch correction)", autotune_params(), Box::new(|c| c.fx.autotune = Default::default())).fx(), |c| c.fx.autotune.enabled),
+        toggle!(
+            Section::new(
+                "FX note correction (Melodyne style, corrects each whole note with look-ahead)",
+                note_tune_params(),
+                Box::new(|c| c.fx.note_tune = Default::default())
+            )
+            .fx(),
+            |c| c.fx.note_tune.enabled
+        ),
+        toggle!(Section::new("FX autotune (live pitch correction)", autotune_params(), Box::new(|c| c.fx.autotune = Default::default())).fx(), |c| c.fx.autotune.enabled),
         toggle!(
             Section::new(
                 "FX pitch shifter (deeper or higher voice)",
@@ -784,11 +853,13 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
                 num!("Input gain", -24.0, 24.0, "dB", 1, |c| c.input_gain_db),
                 num!("Output gain", -24.0, 24.0, "dB", 1, |c| c.output_gain_db),
                 switch(
-                    "Noise reduction (AI suppression, hiss, hum and echo)",
-                    |c| c.noise_suppression.enabled || c.noise_reduction.enabled,
+                    "Noise reduction (background noise, hum and room echo)",
+                    |c| c.noise_reduction.enabled,
                     |c, on| {
-                        c.noise_suppression.enabled = on;
                         c.noise_reduction.enabled = on;
+                        if !on {
+                            c.noise_suppression.enabled = false;
+                        }
                     },
                 ),
                 switch("Noise gate", |c| c.gate.enabled, |c, on| c.gate.enabled = on),
@@ -828,14 +899,21 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
             Section::new("Low cut filter", vec![num!("Cutoff frequency", 20.0, 300.0, "Hz", 0, |c| c.high_pass.freq)], Box::new(|c| c.high_pass = Default::default()),),
             |c| c.high_pass.enabled
         ),
-        toggle!(Section::new("AI noise suppression", vec![], Box::new(|c| c.noise_suppression = Default::default())), |c| c.noise_suppression.enabled),
         toggle!(
             Section::new(
-                "Noise reduction (hiss, hum and room echo)",
+                "AI noise suppression (extra help for loud changing noise such as typing, traffic or fans)",
+                vec![],
+                Box::new(|c| c.noise_suppression = Default::default())
+            ),
+            |c| c.noise_suppression.enabled
+        ),
+        toggle!(
+            Section::new(
+                "Noise reduction (background noise, hum and room echo)",
                 vec![
-                    num!("Background noise reduction", 0.0, 40.0, "dB", 1, |c| c.noise_reduction.noise_reduction_db),
+                    num!("Background noise reduction (most it takes away)", 0.0, 40.0, "dB", 1, |c| c.noise_reduction.noise_reduction_db),
                     Param::number(
-                        "Room echo reduction",
+                        "Room echo reduction (the echo time is measured automatically)",
                         0.0,
                         100.0,
                         "percent",
@@ -918,6 +996,22 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
             |c| c.leveler.enabled
         ),
     ];
+    out.push(toggle!(
+        Section::new(
+            "Auto tone balance (detects dark or bright sound)",
+            vec![
+                Param::number("Strength", 0.0, 100.0, "percent", 0, Box::new(|c| c.auto_tone.strength * 100.0), Box::new(|c, v| c.auto_tone.strength = v / 100.0)),
+                num!("Maximum correction", 0.0, 12.0, "dB", 1, |c| c.auto_tone.max_correction_db),
+                num!("Measuring time", 300.0, 10000.0, "ms", 0, |c| c.auto_tone.speed_ms),
+                num!("Bass preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.bass_db),
+                num!("Warmth preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.warmth_db),
+                num!("Presence preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.presence_db),
+                num!("Air preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.air_db),
+            ],
+            Box::new(|c| c.auto_tone = Default::default()),
+        ),
+        |c| c.auto_tone.enabled
+    ));
     out.extend(eq_sections("Corrective EQ", |c| &c.eq_corrective, |c| &mut c.eq_corrective, cfg));
     out.push(toggle!(
         Section::new(
@@ -945,22 +1039,6 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
             Box::new(|c| c.resonance = Default::default()),
         ),
         |c| c.resonance.enabled
-    ));
-    out.push(toggle!(
-        Section::new(
-            "Auto tone balance (detects dark or bright sound)",
-            vec![
-                Param::number("Strength", 0.0, 100.0, "percent", 0, Box::new(|c| c.auto_tone.strength * 100.0), Box::new(|c, v| c.auto_tone.strength = v / 100.0)),
-                num!("Maximum correction", 0.0, 12.0, "dB", 1, |c| c.auto_tone.max_correction_db),
-                num!("Measuring time", 300.0, 10000.0, "ms", 0, |c| c.auto_tone.speed_ms),
-                num!("Bass preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.bass_db),
-                num!("Warmth preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.warmth_db),
-                num!("Presence preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.presence_db),
-                num!("Air preference", -6.0, 6.0, "dB", 1, |c| c.auto_tone.air_db),
-            ],
-            Box::new(|c| c.auto_tone = Default::default()),
-        ),
-        |c| c.auto_tone.enabled
     ));
     out.push(toggle!(Section::new("Dynamic EQ (boom, mud and harshness control)", dynamic_eq_params(cfg), Box::new(|c| c.dynamic_eq = Default::default())), |c| c
         .dynamic_eq
@@ -995,19 +1073,6 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
     out.push(toggle!(Section::new("Multiband compressor", mb, Box::new(|c| c.multiband = Default::default())), |c| c.multiband.enabled));
     out.push(toggle!(
         Section::new(
-            "De-esser (tames harsh S and T sounds)",
-            vec![
-                flag!("Follow the pitch of your voice automatically", |c| c.de_esser.follow_voice),
-                num!("Frequency (used when not following)", 3000.0, 12000.0, "Hz", 0, |c| c.de_esser.frequency),
-                num!("Threshold (higher catches only the harshest sounds)", -30.0, 0.0, "dB", 1, |c| c.de_esser.threshold_db),
-                num!("Maximum reduction", 0.0, 24.0, "dB", 1, |c| c.de_esser.max_reduction_db),
-            ],
-            Box::new(|c| c.de_esser = Default::default()),
-        ),
-        |c| c.de_esser.enabled
-    ));
-    out.push(toggle!(
-        Section::new(
             "Exciter (clarity and air)",
             vec![
                 num!("Frequency", 1000.0, 12000.0, "Hz", 0, |c| c.exciter.frequency),
@@ -1028,6 +1093,19 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
             Box::new(|c| c.saturation = Default::default()),
         ),
         |c| c.saturation.enabled
+    ));
+    out.push(toggle!(
+        Section::new(
+            "De-esser (tames harsh S and T sounds)",
+            vec![
+                flag!("Follow the pitch of your voice automatically", |c| c.de_esser.follow_voice),
+                num!("Frequency (used when not following)", 3000.0, 12000.0, "Hz", 0, |c| c.de_esser.frequency),
+                num!("Threshold (higher catches only the harshest sounds)", -30.0, 0.0, "dB", 1, |c| c.de_esser.threshold_db),
+                num!("Maximum reduction", 0.0, 24.0, "dB", 1, |c| c.de_esser.max_reduction_db),
+            ],
+            Box::new(|c| c.de_esser = Default::default()),
+        ),
+        |c| c.de_esser.enabled
     ));
     out.extend(eq_sections("Mastering EQ", |c| &c.eq_master, |c| &mut c.eq_master, cfg));
     let mut master = vec![

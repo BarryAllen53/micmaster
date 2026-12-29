@@ -1,4 +1,4 @@
-use super::psola::Shifter;
+use super::tune::Shifter;
 use super::Delay;
 use crate::config::{BitcrusherCfg, HarmonizerCfg, OctaverCfg, OverdriveCfg, TapeCfg};
 use crate::dsp::db_to_lin;

@@ -1,14 +1,15 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
-use super::psola::Tuner;
+use super::scale::Grid;
 use super::*;
-use crate::config::{AutotuneCfg, FxCfg, ReverbCfg, SpatialCfg, VocoderCfg};
+use crate::config::{AutotuneCfg, FxCfg, NoteTuneCfg, ReverbCfg, SpatialCfg, VocoderCfg};
 
 const FS: f32 = 48000.0;
 
 fn everything() -> FxCfg {
     let mut cfg = FxCfg::default();
     cfg.autotune.enabled = true;
+    cfg.note_tune.enabled = true;
     cfg.pitch.enabled = true;
     cfg.bass.enabled = true;
     cfg.robot.enabled = true;
@@ -123,7 +124,7 @@ fn autotune_respects_scale() {
 }
 
 #[test]
-fn autotune_keeps_vibrato_when_humanized() {
+fn natural_vibrato_keeps_or_removes_vibrato() {
     let n = (2.0 * FS) as usize;
     let input: Vec<f32> = {
         let mut phase = 0.0f32;
@@ -136,18 +137,19 @@ fn autotune_keeps_vibrato_when_humanized() {
             })
             .collect()
     };
-    let flat = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, ..AutotuneCfg::default() };
-    let natural = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 1.0, ..AutotuneCfg::default() };
+    let flat = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, natural_vibrato: 0.0, ..AutotuneCfg::default() };
+    let natural = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, natural_vibrato: 1.0, ..AutotuneCfg::default() };
     let spread = |cfg: &AutotuneCfg| {
         let out = run_shifter(Shifter::autotune(FS, cfg), &input);
         let tail = &out[out.len() - 48000..];
-        let freqs: Vec<f32> = tail.chunks_exact(4800).map(pitch_of).collect();
+        let freqs: Vec<f32> = tail.chunks_exact(1600).map(pitch_of).collect();
         freqs.iter().cloned().fold(0.0, f32::max) - freqs.iter().cloned().fold(f32::MAX, f32::min)
     };
     let a = spread(&flat);
     let b = spread(&natural);
-    println!("pitch spread flat {a:.2} Hz, humanized {b:.2} Hz");
-    assert!(b > a);
+    println!("pitch spread with vibrato removed {a:.2} Hz, kept {b:.2} Hz");
+    assert!(b > 2.0 * a);
+    assert!(b > 8.0);
 }
 
 #[test]
@@ -367,15 +369,15 @@ fn high_voice_setting_tracks_a_soprano() {
 }
 
 #[test]
-fn natural_zone_leaves_small_deviations_alone() {
-    let input = voiced(220.0 * 2f32.powf(0.08 / 12.0), 1.5);
-    let tight = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, tolerance_cents: 0.0, ..AutotuneCfg::default() };
-    let loose = AutotuneCfg { tolerance_cents: 30.0, ..tight.clone() };
-    let tight_f = pitch_of(&run_shifter(Shifter::autotune(FS, &tight), &input)[input.len() - 9600..]);
-    let loose_f = pitch_of(&run_shifter(Shifter::autotune(FS, &loose), &input)[input.len() - 9600..]);
-    println!("8 cents off: tight {tight_f:.2} Hz, natural zone {loose_f:.2} Hz");
-    assert!(cents(tight_f, 220.0).abs() < 2.0);
-    assert!(cents(loose_f, 220.0) > 3.0);
+fn flex_tune_leaves_far_notes_alone() {
+    let input = voiced(220.0 * 2f32.powf(0.4 / 12.0), 1.5);
+    let every = AutotuneCfg { enabled: true, retune_ms: 0.0, humanize: 0.0, flex_tune_cents: 0.0, ..AutotuneCfg::default() };
+    let flex = AutotuneCfg { flex_tune_cents: 30.0, ..every.clone() };
+    let every_f = pitch_of(&run_shifter(Shifter::autotune(FS, &every), &input)[input.len() - 9600..]);
+    let flex_f = pitch_of(&run_shifter(Shifter::autotune(FS, &flex), &input)[input.len() - 9600..]);
+    println!("40 cents off: every note {every_f:.2} Hz, flex-tune 30 cents {flex_f:.2} Hz");
+    assert!(cents(every_f, 220.0).abs() < 3.0);
+    assert!(cents(flex_f, 220.0) > 30.0);
 }
 
 #[test]
@@ -480,10 +482,101 @@ fn rast_keeps_the_segah_note_that_chromatic_would_flatten() {
     assert!(cents(in_chromatic, 329.63).abs() < 4.0);
 }
 
+fn vibrato_voice(center: f32, cents_depth: f32, seconds: f32) -> Vec<f32> {
+    let n = (seconds * FS) as usize;
+    let mut phase = 0.0f32;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / FS;
+            let f = center * 2f32.powf(cents_depth / 1200.0 * (std::f32::consts::TAU * 5.5 * t).sin());
+            phase += std::f32::consts::TAU * f / FS;
+            (1..=18).map(|h| (phase * h as f32).sin() / h as f32).sum::<f32>() * 0.25
+        })
+        .collect()
+}
+
+fn note_cfg() -> NoteTuneCfg {
+    NoteTuneCfg { enabled: true, key: 0, scale: 0, ..NoteTuneCfg::default() }
+}
+
+#[test]
+fn note_correction_moves_a_flat_note_onto_the_scale() {
+    let out = run_shifter(Shifter::note_tune(FS, &note_cfg()), &voiced(212.0, 2.0));
+    let f = pitch_of(&out[out.len() - 9600..]);
+    println!("note correction 212 Hz -> {f:.2} Hz (G sharp 3 is 207.65)");
+    assert!(cents(f, 207.65).abs() < 4.0, "got {f}");
+}
+
+#[test]
+fn note_correction_keeps_the_singers_vibrato() {
+    let input = vibrato_voice(212.0, 40.0, 3.0);
+    let out = run_shifter(Shifter::note_tune(FS, &note_cfg()), &input);
+    let tail = &out[out.len() - 48000..];
+    let freqs: Vec<f32> = tail.chunks_exact(1600).map(pitch_of).collect();
+    let mean = freqs.iter().map(|f| f.log2()).sum::<f32>() / freqs.len() as f32;
+    let hi = freqs.iter().cloned().fold(0.0, f32::max);
+    let lo = freqs.iter().cloned().fold(f32::MAX, f32::min);
+    let center = 2f32.powf(mean);
+    println!("vibrato kept: center {center:.2} Hz, spread {:.1} cents", cents(hi, lo));
+    assert!(cents(center, 207.65).abs() < 8.0);
+    assert!(cents(hi, lo) > 45.0);
+}
+
+#[test]
+fn note_correction_lands_every_note_of_a_melody() {
+    let melody =
+        [(220.0 * 2f32.powf(0.3 / 12.0), 0.8), (246.94 * 2f32.powf(-0.35 / 12.0), 0.8), (277.18 * 2f32.powf(0.25 / 12.0), 0.8), (329.63 * 2f32.powf(-0.3 / 12.0), 0.8)];
+    let (mut input, spans) = glide_voice(&melody, 0.0, 0.0);
+    input.extend(std::iter::repeat_n(0.0, 24000));
+    let cfg = NoteTuneCfg { key: 9, scale: 1, ..note_cfg() };
+    let mut sh = Shifter::note_tune(FS, &cfg);
+    let lag = sh.latency();
+    let out: Vec<f32> = input.iter().map(|x| sh.process(*x)).collect();
+    for ((_, end, _), want) in spans.iter().zip([220.0, 246.94, 277.18, 329.63]) {
+        let at = end + lag;
+        let f = pitch_of(&out[at - 7200..at - 2400]);
+        println!("note correction: {want:.1} Hz note comes out at {f:.2} Hz, error {:.1} cents", cents(f, want));
+        assert!(cents(f, want).abs() < 8.0, "note {want} got {f}");
+    }
+}
+
+#[test]
+fn note_correction_finds_the_key_by_itself() {
+    let tune = [(261.63, 0.9), (329.63, 0.5), (392.0, 0.8), (261.63, 0.5), (293.66, 0.4), (349.23, 0.4), (440.0, 0.4), (493.88, 0.4), (523.25, 0.9)];
+    let melody: Vec<(f32, f32)> = tune.iter().chain(tune.iter()).chain(tune.iter()).copied().collect();
+    let (input, _) = glide_voice(&melody, 20.0, 0.0);
+    let cfg = NoteTuneCfg { enabled: true, ..NoteTuneCfg::default() };
+    let mut sh = Shifter::note_tune(FS, &cfg);
+    for x in &input {
+        sh.process(*x);
+    }
+    let (_, _, key) = sh.readout();
+    println!("key found: {key}");
+    assert_eq!(key, 0.0);
+}
+
+#[test]
+fn unvoiced_sounds_pass_through_untouched() {
+    let mut seed = 1u32;
+    let noise: Vec<f32> = (0..48000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+        })
+        .collect();
+    let cfg = AutotuneCfg { enabled: true, retune_ms: 0.0, ..AutotuneCfg::default() };
+    let mut sh = Shifter::autotune(FS, &cfg);
+    let lag = sh.latency();
+    let out: Vec<f32> = noise.iter().map(|x| sh.process(*x)).collect();
+    let err: f32 = (24000..47000 - lag).map(|i| (out[i + lag] - noise[i]).abs()).fold(0.0, f32::max);
+    println!("largest difference on a whisper: {err:.5}");
+    assert!(err < 1e-4);
+}
+
 #[test]
 fn every_makam_scale_closes_the_octave_and_stays_ordered() {
     for scale in 11..20u8 {
-        let t = Tuner::autotune(&AutotuneCfg { scale, ..AutotuneCfg::default() });
+        let t = Grid::new(scale as usize, 0, 0.0, 0);
         let notes: Vec<f32> = (0..24).map(|i| t.nearest(60.0 + i as f32 * 0.5)).collect();
         assert!(notes.windows(2).all(|w| w[1] >= w[0]), "scale {scale}");
         let octave = t.nearest(72.2) - t.nearest(60.2);
@@ -719,4 +812,186 @@ fn only_the_8d_effect_folds_stereo_to_mono() {
     let (l, r) = render_stereo(&cfg, &input);
     let skip = 24000;
     assert!(rms(&l[skip..]) > 0.01 && rms(&r[skip..]) > 0.01);
+}
+
+fn midi_hz(m: f32) -> f32 {
+    440.0 * 2f32.powf((m - 69.0) / 12.0)
+}
+
+fn singer(notes: &[(f32, f32)], seed: u32) -> (Vec<f32>, Vec<(usize, usize, f32)>) {
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    let mut phase = 0.0f32;
+    let mut state = seed;
+    let mut rand = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as f32 / u32::MAX as f32
+    };
+    let mut current = midi_hz(notes[0].0);
+    for (m, seconds) in notes {
+        let off = (rand() - 0.5) * 70.0;
+        let scoop = -40.0 - rand() * 60.0;
+        let depth = 15.0 + rand() * 25.0;
+        let rate = 5.0 + rand();
+        let n = (seconds * FS) as usize;
+        let gap = if rand() < 0.4 { (0.06 * FS) as usize } else { 0 };
+        let start = out.len();
+        for i in 0..n {
+            let t = i as f32 / FS;
+            let ramp = ((t - 0.25) / 0.35).clamp(0.0, 1.0);
+            let cents = off + scoop * (-t / 0.05).exp() + depth * ramp * ramp * (3.0 - 2.0 * ramp) * (std::f32::consts::TAU * rate * t).sin();
+            current += (midi_hz(*m) * 2f32.powf(cents / 1200.0) - current) * (1.0 - (-1.0 / (0.025 * FS)).exp());
+            phase = (phase + std::f32::consts::TAU * current / FS) % std::f32::consts::TAU;
+            let v: f32 = (1..=16).map(|h| (phase * h as f32).sin() / h as f32).sum::<f32>() * 0.25;
+            out.push(if i + gap >= n { 0.0 } else { v });
+        }
+        spans.push((start, start + n - gap, *m));
+    }
+    (out, spans)
+}
+
+type Step = (i8, f32);
+
+const MAJOR_TUNE: [Step; 34] = [
+    (7, 0.5),
+    (4, 0.35),
+    (2, 0.35),
+    (0, 0.7),
+    (2, 0.3),
+    (4, 0.3),
+    (7, 0.6),
+    (7, 0.4),
+    (9, 0.5),
+    (7, 0.8),
+    (4, 0.35),
+    (2, 0.35),
+    (4, 0.3),
+    (2, 0.3),
+    (0, 0.9),
+    (-1, 0.4),
+    (0, 0.4),
+    (2, 0.5),
+    (4, 0.6),
+    (5, 0.3),
+    (4, 0.3),
+    (2, 0.4),
+    (0, 0.7),
+    (-1, 0.35),
+    (-3, 0.5),
+    (-1, 0.35),
+    (0, 0.8),
+    (4, 0.4),
+    (2, 0.4),
+    (7, 0.6),
+    (11, 0.45),
+    (4, 0.35),
+    (2, 0.35),
+    (0, 1.0),
+];
+const FIFTH_TUNE: [Step; 24] = [
+    (7, 0.6),
+    (7, 0.3),
+    (9, 0.3),
+    (11, 0.6),
+    (9, 0.3),
+    (7, 0.9),
+    (4, 0.4),
+    (7, 0.4),
+    (14, 0.7),
+    (12, 0.3),
+    (11, 0.4),
+    (9, 0.6),
+    (7, 0.8),
+    (2, 0.4),
+    (7, 0.5),
+    (5, 0.4),
+    (4, 0.9),
+    (11, 0.4),
+    (14, 0.6),
+    (11, 0.4),
+    (9, 0.4),
+    (7, 0.5),
+    (4, 0.4),
+    (7, 1.0),
+];
+const MINOR_TUNE: [Step; 24] = [
+    (0, 0.6),
+    (2, 0.3),
+    (3, 0.5),
+    (5, 0.3),
+    (7, 0.8),
+    (8, 0.4),
+    (7, 0.4),
+    (5, 0.4),
+    (3, 0.6),
+    (2, 0.4),
+    (0, 0.8),
+    (-1, 0.5),
+    (0, 0.6),
+    (3, 0.4),
+    (7, 0.6),
+    (12, 0.8),
+    (11, 0.5),
+    (12, 0.6),
+    (8, 0.4),
+    (7, 0.6),
+    (5, 0.4),
+    (3, 0.4),
+    (2, 0.5),
+    (0, 1.0),
+];
+
+fn song(tonic: f32, tune: &[Step], repeats: usize) -> Vec<(f32, f32)> {
+    (0..repeats).flat_map(|_| tune.iter().map(move |(s, l)| (tonic + *s as f32, *l))).collect()
+}
+
+fn wrong_notes(out: &[f32], spans: &[(usize, usize, f32)], lag: usize, skip: usize) -> (usize, f32) {
+    let mut wrong = 0;
+    let mut worst = 0.0f32;
+    for (start, end, m) in spans.iter().skip(skip) {
+        if end - start < (0.28 * FS) as usize {
+            continue;
+        }
+        let mut ms: Vec<f32> =
+            out[start + lag + (0.12 * FS) as usize..end + lag - (0.04 * FS) as usize].chunks_exact(1920).map(|c| 69.0 + 12.0 * (pitch_of(c) / 440.0).log2()).collect();
+        ms.sort_by(|x, y| x.total_cmp(y));
+        let err = (ms[ms.len() / 2] - m) * 100.0;
+        if err.abs() > 50.0 {
+            wrong += 1;
+        }
+        worst = worst.max(err.abs());
+    }
+    (wrong, worst)
+}
+
+fn sing_through(mut sh: Shifter, notes: &[(f32, f32)], seed: u32, skip: usize) -> (usize, f32, f32) {
+    let (mut input, spans) = singer(notes, seed);
+    let lag = sh.latency();
+    input.extend(std::iter::repeat_n(0.0, lag + 4800));
+    let out: Vec<f32> = input.iter().map(|x| sh.process(*x)).collect();
+    let (wrong, worst) = wrong_notes(&out, &spans, lag, skip);
+    (wrong, worst, sh.readout().2)
+}
+
+#[test]
+fn automatic_key_keeps_every_sung_note_on_the_right_note() {
+    let cases: [(&str, f32, &[Step], f32); 4] = [
+        ("G major", 55.0, &MAJOR_TUNE, 7.0),
+        ("B major", 47.0, &MAJOR_TUNE, 11.0),
+        ("G major on the fifth", 55.0, &FIFTH_TUNE, 7.0),
+        ("E minor", 52.0, &MINOR_TUNE, 16.0),
+    ];
+    for (name, tonic, tune, want) in cases {
+        let notes = song(tonic, tune, 2);
+        let nt = NoteTuneCfg { enabled: true, ..NoteTuneCfg::default() };
+        let (nw, nworst, nkey) = sing_through(Shifter::note_tune(FS, &nt), &notes, 1234, tune.len());
+        let at = AutotuneCfg { enabled: true, key: 12, ..AutotuneCfg::default() };
+        let (aw, aworst, akey) = sing_through(Shifter::autotune(FS, &at), &notes, 1234, tune.len());
+        println!("{name}: note correction key {nkey}, {nw} wrong, worst {nworst:.0} cents | autotune key {akey}, {aw} wrong, worst {aworst:.0} cents");
+        assert_eq!(nw + aw, 0, "{name}");
+        assert_eq!(nkey, want, "{name}");
+        assert_eq!(akey, want, "{name}");
+    }
 }

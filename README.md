@@ -10,7 +10,7 @@ The whole interface is built from standard Windows controls, so it works with sc
 
 ## Features
 
-- **Noise handling:** AI noise suppression (RNNoise), spectral noise reduction for hiss, automatic 50 or 60 Hz hum removal, room echo reduction, and a background noise guard that keeps mic rumble from being boosted by the mix.
+- **Noise handling:** a studio-grade noise reducer that learns the background noise even while you talk and removes it without the watery or robotic sound, room echo reduction that measures the echo time of your room by itself, automatic 50 or 60 Hz hum removal, optional AI noise suppression (RNNoise) for loud changing noise, and a background noise guard that keeps mic rumble from being boosted by the mix.
 - **Voice-aware noise gate:** opens only for your own voice, stays open between words, mutes right after you stop talking, and turns down distant talkers and voices leaking from your headphones.
 - **Breath and mouth noise reducer:** turns down breaths, sips and mouth clicks between phrases.
 - **Pop filter:** catches P and B plosives.
@@ -24,30 +24,31 @@ The whole interface is built from standard Windows controls, so it works with sc
 - **Smart mix:** finds out whether your voice is low, medium or high and what kind of microphone you have (headset, laptop array, condenser, dynamic, phone), and adapts the low cut, mud, presence, harshness, air, de-esser and master tone to both.
 - **Dirty frequency suppressor:** learns the resonances of your room, microphone and voice over a few seconds of speech and cuts them automatically, without a manual EQ.
 - **Mix finish:** de-esser keyed on the sibilance, auto master loudness, clipper and true peak limiter.
-- **Creative effects (FX):** 23 effects and 14 reverbs in a separate list, such as autotune, harmonizer, octaver, flanger, phaser, tape, overdrive and underwater. Switch on as many as you like at once. Reverb and echo duck while you speak.
+- **Pitch correction for singing:** a live autotune in the style of the classic studio tools, with retune speed, humanize, flex-tune and natural vibrato, and a note correction in the style of Melodyne that listens ahead, finds each whole note you sing and moves it onto the scale while keeping your vibrato, slides and expression. Both can find the key of your song by themselves.
+- **Creative effects (FX):** 24 effects and 14 reverbs in a separate list, such as harmonizer, octaver, flanger, phaser, tape, overdrive and underwater. Switch on as many as you like at once. Reverb and echo duck while you speak.
 - **Live status:** input and output levels, voice detection, gate state, detected tone and the reduction of every effect, readable as text.
 
 ## Signal chain
 
 1. Input gain and low cut filter
-2. AI noise suppression
-3. Noise reduction (hiss, hum and room echo)
+2. AI noise suppression (off unless you turn it on)
+3. Noise reduction (background noise, hum and room echo)
 4. Pop filter
 5. Noise gate
 6. Breath and mouth noise reducer
 7. Leveler
-8. Corrective EQ
-9. Smart mix (voice pitch and microphone type)
-10. Resonance suppressor
-11. Auto tone balance
+8. Auto tone balance
+9. Corrective EQ
+10. Smart mix (voice pitch and microphone type)
+11. Resonance suppressor
 12. Dynamic EQ
 13. Peak compressor
 14. Opto compressor
 15. Tone EQ
 16. Multiband compressor
-17. De-esser
-18. Exciter
-19. Saturation
+17. Exciter
+18. Saturation
+19. De-esser
 20. Mastering EQ
 21. Mastering multiband compressor
 22. Auto master
@@ -71,7 +72,7 @@ These stages work together and need no setup. They listen only while you speak, 
 
 The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick an effect there, switch it on with **Effect enabled** and change its settings in the list below, exactly like the processing effects. Several effects can be on together. They run after the limiter, in this order:
 
-1. Autotune, pitch shifter, robot voice, vocoder, bass boost, telephone and radio
+1. Note correction, autotune, pitch shifter, robot voice, vocoder, bass boost, telephone and radio
 2. Harmonizer, octaver, overdrive, bitcrusher, tape, underwater, vibrato, flanger, phaser, tremolo, auto-wah and trance gate
 3. 8D audio
 4. Chorus, voice doubler and auto-pan
@@ -80,14 +81,22 @@ The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick 
 
 The first group works on the microphone mixed to mono. When no effect from the first two groups is on, a stereo microphone keeps its stereo image. A short soft limiter after the effects keeps the sound below full scale.
 
+- **Note correction** works like Melodyne, live. It listens a little ahead (120 ms by default), finds where each note you sing starts and ends, and moves the whole note onto the scale in one piece, so the vibrato, scoops and expression inside the note stay exactly as you sang them. Use it when you want to sound in tune without any trace of autotune.
+  - *Pitch center* moves the average of each note onto the scale; at 100 every note lands on it.
+  - *Pitch drift correction* steadies slow wandering inside a held note without touching the vibrato.
+  - *Vibrato* keeps your vibrato at 100, removes it at 0 and doubles it at 200.
+  - *Note transition* sets how smoothly one note glides into the next.
+  - *Look-ahead* is how far ahead it listens. More finds each note better but adds delay, so it suits recording and streaming rather than singing along to a track you hear live.
 - **Autotune** corrects the pitch you sing to the nearest note of the chosen key and scale, or of the notes you allow yourself in the custom scale. Pick a **Style** to start: Natural keeps your expression, Pop is tight and polished, Hard is the instant robotic effect. Then fine-tune:
-  - *Retune speed* is how fast the pitch moves to the note, *correction amount* how far, and *humanize* how much of your own vibrato and drift is kept.
+  - *Retune speed* is how fast the pitch moves to the note, *correction amount* how far, and *humanize* how much of the drift in held notes is kept, so long notes do not sound frozen.
+  - *Flex-tune* corrects only notes you sing close to the target and leaves deliberate notes between the keys alone. At 0 every note is corrected.
+  - *Natural vibrato* keeps your own vibrato at 100 even with a fast retune speed, removes it at 0 and makes it wider above 100.
   - *Slide protection* leaves slides, glides and ornaments alone while your pitch is moving, and corrects the note when you land on it. Without it every nağme is pulled into steps of whole notes. It is on in every style; the style *Singing with ornaments* suits makam and arabesque singing.
   - *Scale* includes the Turkish makams Rast, Uşşak and Hüseyni, Hicaz, Hicazkar, Buselik, Kürdi and Çargah, built from the 53 comma intervals of the Arel-Ezgi-Uzdilek theory, so notes such as segâh keep their own pitch. Choose the karar note as *Key* and move it with *Fine tune of the key* if your instrument is tuned differently. Quarter tones and a free 53 comma grid are there for other music. The comma values are the textbook ones; trust your own ear if your tradition tunes a note differently.
-  - *Natural zone* corrects pitch that is already close to a note only a little, so held notes stay alive.
+  - *Key* can be **Automatic**: it listens to the notes you sing for a few seconds, finds the key and shows it in the status box. Until it is sure, it corrects to the nearest semitone. It goes by which notes you sing, so keys a fifth apart are not mixed up. If a note that would tell two keys apart has not come up yet, the notes of both keys are allowed. A note from outside the key that you sing often (such as the raised seventh in minor) becomes part of the scale, and an outside note you sing within about 30 cents of its pitch is kept, not pulled to a neighbour. With Automatic, the *Scale* setting is not used.
   - *Added vibrato* puts a vibrato on held notes, *formant shift* makes the voice sound smaller or bigger without changing the pitch, and *tuning of A* follows a track tuned to 432 Hz or another reference.
-  - *Voice type* matters for delay: a high voice needs about 17 ms, a medium voice 29 ms and the automatic wide range 37 ms.
-  It tracks one voice at a time (no chords) and works best on a clean microphone signal.
+  - *Voice type* matters for delay: a high voice needs about 16 ms, a medium voice 28 ms and the automatic wide range 35 ms.
+  Both track one voice at a time (no chords), leave breaths and consonants such as s and t untouched, and work best on a clean microphone signal. If both are on, note correction runs first and autotune after it.
 - **Pitch shifter** makes the voice deeper or higher by up to an octave.
 - **Bass boost** raises the low end by 0 to 24 dB at a frequency you choose, with optional harmonics so the bass stays audible on small speakers.
 - **8D audio** turns the voice around your head. Use headphones. Choose the time for one turn, the direction or back and forth movement, the width and the front and back effect.
@@ -238,6 +247,8 @@ micmaster.exe --config D:\profiles\podcast.json
 - **Distant voices or voices from your headphones are sent:** lower **Voice focus** in the Noise gate.
 - **An update fails:** the status box says why. A portable copy needs a folder you can write to, so do not unzip it into Program Files.
 - **Crackles:** raise **Buffer** in General.
+- **Your voice still has room echo:** raise **Room echo reduction** in Noise reduction and talk for a few seconds; the echo time it measures is shown in the status box. Echo of your own speakers coming back into the microphone is a different problem: use headphones.
+- **Singing sounds robotic:** in Autotune choose the Natural style, raise *Retune speed* and *Humanize*, or use Note correction instead.
 
 ## Contributing
 
@@ -245,4 +256,4 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 
 ## License
 
-MicMaster is released under the [MIT License](LICENSE). It uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust port of RNNoise, for AI noise suppression.
+MicMaster is released under the [MIT License](LICENSE). It uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust port of RNNoise, for the optional AI noise suppression and for voice detection.

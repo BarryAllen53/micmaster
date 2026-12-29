@@ -46,6 +46,8 @@ pub struct Meters {
     pub tone_active: AtomicF32,
     pub tune_detected: AtomicF32,
     pub tune_target: AtomicF32,
+    pub tune_key: AtomicF32,
+    pub room_t60: AtomicF32,
     pub xruns: AtomicU64,
 }
 
@@ -81,6 +83,8 @@ impl Meters {
             tone_active: AtomicF32::new(0.0),
             tune_detected: AtomicF32::new(0.0),
             tune_target: AtomicF32::new(0.0),
+            tune_key: AtomicF32::new(-1.0),
+            room_t60: AtomicF32::new(0.0),
             xruns: AtomicU64::new(0),
         }
     }

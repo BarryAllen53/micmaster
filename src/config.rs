@@ -55,16 +55,10 @@ impl Default for HighPassCfg {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct NoiseSuppressionCfg {
     pub enabled: bool,
-}
-
-impl Default for NoiseSuppressionCfg {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -78,7 +72,7 @@ pub struct NoiseReductionCfg {
 
 impl Default for NoiseReductionCfg {
     fn default() -> Self {
-        Self { enabled: true, noise_reduction_db: 15.0, reverb_reduction: 0.5, hum_removal: true }
+        Self { enabled: true, noise_reduction_db: 18.0, reverb_reduction: 0.5, hum_removal: true }
     }
 }
 
@@ -170,7 +164,7 @@ pub struct CompressorCfg {
 
 impl Default for CompressorCfg {
     fn default() -> Self {
-        Self { enabled: true, threshold_db: -14.0, ratio: 4.0, knee_db: 6.0, attack_ms: 2.0, release_ms: 60.0, makeup_db: 2.0 }
+        Self { enabled: true, threshold_db: -14.0, ratio: 3.0, knee_db: 6.0, attack_ms: 5.0, release_ms: 120.0, makeup_db: 2.0 }
     }
 }
 
@@ -449,10 +443,11 @@ pub struct AutotuneCfg {
     pub strength: f32,
     pub retune_ms: f32,
     pub humanize: f32,
+    pub flex_tune_cents: f32,
+    pub natural_vibrato: f32,
     pub transpose: f32,
     pub voice: u8,
     pub reference_hz: f32,
-    pub tolerance_cents: f32,
     pub vibrato_rate_hz: f32,
     pub vibrato_cents: f32,
     pub formant: f32,
@@ -468,18 +463,59 @@ impl Default for AutotuneCfg {
             key: 0,
             scale: 0,
             strength: 1.0,
-            retune_ms: 25.0,
-            humanize: 0.3,
+            retune_ms: 35.0,
+            humanize: 0.25,
+            flex_tune_cents: 0.0,
+            natural_vibrato: 1.0,
             transpose: 0.0,
             voice: 0,
             reference_hz: 440.0,
-            tolerance_cents: 0.0,
             vibrato_rate_hz: 5.5,
             vibrato_cents: 0.0,
             formant: 0.0,
             custom_notes: 0b1010_1011_0101,
             tonic_cents: 0.0,
             glide_keep: 0.8,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct NoteTuneCfg {
+    pub enabled: bool,
+    pub key: u8,
+    pub scale: u8,
+    pub custom_notes: u16,
+    pub tonic_cents: f32,
+    pub reference_hz: f32,
+    pub voice: u8,
+    pub pitch_center: f32,
+    pub pitch_drift: f32,
+    pub vibrato: f32,
+    pub transition_ms: f32,
+    pub lookahead_ms: f32,
+    pub formant: f32,
+    pub transpose: f32,
+}
+
+impl Default for NoteTuneCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            key: 12,
+            scale: 1,
+            custom_notes: 0b1010_1011_0101,
+            tonic_cents: 0.0,
+            reference_hz: 440.0,
+            voice: 0,
+            pitch_center: 1.0,
+            pitch_drift: 0.3,
+            vibrato: 1.0,
+            transition_ms: 70.0,
+            lookahead_ms: 120.0,
+            formant: 0.0,
+            transpose: 0.0,
         }
     }
 }
@@ -861,6 +897,7 @@ pub const REVERB_PRESETS: [(&str, f32, f32, f32, f32, f32); 14] = [
 #[serde(default)]
 pub struct FxCfg {
     pub autotune: AutotuneCfg,
+    pub note_tune: NoteTuneCfg,
     pub pitch: PitchCfg,
     pub bass: BassCfg,
     pub robot: RobotCfg,
@@ -891,6 +928,7 @@ impl Default for FxCfg {
     fn default() -> Self {
         Self {
             autotune: AutotuneCfg::default(),
+            note_tune: NoteTuneCfg::default(),
             pitch: PitchCfg::default(),
             bass: BassCfg::default(),
             robot: RobotCfg::default(),
