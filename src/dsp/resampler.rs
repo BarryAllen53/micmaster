@@ -4,15 +4,6 @@ const TAPS: usize = 32;
 const HALF: usize = TAPS / 2;
 const PHASES: usize = 256;
 
-#[inline]
-pub fn hermite(h: &[f32; 4], t: f32) -> f32 {
-    let c0 = h[1];
-    let c1 = 0.5 * (h[2] - h[0]);
-    let c2 = h[0] - 2.5 * h[1] + 2.0 * h[2] - 0.5 * h[3];
-    let c3 = 0.5 * (h[3] - h[0]) + 1.5 * (h[1] - h[2]);
-    ((c3 * t + c2) * t + c1) * t + c0
-}
-
 fn blackman(d: f64) -> f64 {
     if d.abs() >= HALF as f64 {
         0.0

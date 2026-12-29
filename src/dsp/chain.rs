@@ -1,23 +1,24 @@
 use super::autotone::AutoTone;
 use super::breath::BreathReducer;
-use super::clipper::Clipper;
 use super::deesser::DeEsser;
-use super::dynamics::{Compressor, Gate, Leveler, Limiter};
+use super::dynamics::{Compressor, Gate};
 use super::dyneq::DynamicEq;
 use super::exciter::Exciter;
 use super::filters::{Biquad, Equalizer};
 use super::fx::Rack;
+use super::leveler::Leveler;
 use super::master::AutoMaster;
 use super::multiband::Multiband;
 use super::noiseguard::NoiseGuard;
 use super::noisereduction::NoiseReducer;
 use super::opto::OptoCompressor;
+use super::output::OutputStage;
 use super::popfilter::PopFilter;
 use super::resampler::Resampler;
 use super::resonance::Resonance;
 use super::saturation::Saturator;
 use super::smart::SmartMix;
-use super::{db_to_lin, lin_to_db, peak, scale};
+use super::{db_to_lin, lin_to_db, peak};
 use crate::config::Config;
 use crate::meters::Meters;
 use nnnoiseless::DenoiseState;
@@ -219,7 +220,6 @@ struct Stats {
     breath_active: bool,
 }
 
-#[derive(Clone)]
 struct Lookahead {
     frames: Vec<Vec<f32>>,
     vads: Vec<f32>,
@@ -232,6 +232,14 @@ impl Lookahead {
         Self { frames: vec![vec![0.0; FRAME * channels]; n], vads: vec![0.0; n], pos: 0 }
     }
 
+    fn adopt(&mut self, old: &Lookahead) {
+        for (f, o) in self.frames.iter_mut().zip(old.frames.iter()) {
+            f.copy_from_slice(o);
+        }
+        self.vads.copy_from_slice(&old.vads);
+        self.pos = old.pos;
+    }
+
     fn push(&mut self, buf: &mut [f32], vad: f32) -> f32 {
         let ahead = self.vads.iter().fold(vad, |a, v| a.max(*v));
         buf.swap_with_slice(&mut self.frames[self.pos]);
@@ -241,9 +249,8 @@ impl Lookahead {
     }
 }
 
-pub struct Chain {
+struct Chain {
     channels: usize,
-    output_gain: f32,
     lookahead: Lookahead,
     noise: NoiseReducer,
     pop: PopFilter,
@@ -266,16 +273,13 @@ pub struct Chain {
     master_multiband: Multiband,
     auto_master: AutoMaster,
     guard: NoiseGuard,
-    clipper: Clipper,
-    limiter: Limiter,
 }
 
 impl Chain {
-    pub fn new(cfg: &Config, fs: f32, channels: usize) -> Self {
+    fn new(cfg: &Config, fs: f32, channels: usize) -> Self {
         let n = channels;
         Self {
             channels,
-            output_gain: db_to_lin(cfg.output_gain_db),
             lookahead: Lookahead::new(fs, n),
             noise: NoiseReducer::new(fs, &cfg.noise_reduction, n),
             pop: PopFilter::new(fs, &cfg.pop_filter, n),
@@ -298,27 +302,39 @@ impl Chain {
             master_multiband: Multiband::mastering(fs, &cfg.master_multiband, n),
             auto_master: AutoMaster::new(fs, &cfg.auto_master, n),
             guard: NoiseGuard::new(fs, &cfg.noise_guard, n),
-            clipper: Clipper::new(&cfg.clipper),
-            limiter: Limiter::new(fs, &cfg.limiter, n),
         }
     }
 
-    fn adopt_state(&mut self, old: &Chain) {
-        self.lookahead = old.lookahead.clone();
+    fn adopt(&mut self, old: &Chain) {
+        self.lookahead.adopt(&old.lookahead);
         self.noise.adopt(&old.noise);
+        self.pop.adopt(&old.pop);
         self.gate.adopt(&old.gate);
-        self.guard.adopt(&old.guard);
+        self.breath.adopt(&old.breath);
         self.leveler.adopt(&old.leveler);
-        self.auto_tone.adopt(&old.auto_tone);
+        self.eq_corrective.adopt(&old.eq_corrective);
         self.smart.adopt(&old.smart);
         self.resonance.adopt(&old.resonance);
+        self.auto_tone.adopt(&old.auto_tone);
+        self.dynamic_eq.adopt(&old.dynamic_eq);
+        self.compressor.adopt(&old.compressor);
+        self.opto.adopt(&old.opto);
+        self.eq_tone.adopt(&old.eq_tone);
+        self.multiband.adopt(&old.multiband);
         self.de_esser.adopt(&old.de_esser);
+        self.exciter.adopt(&old.exciter);
+        self.saturator.adopt(&old.saturator);
+        self.eq_master.adopt(&old.eq_master);
+        self.master_multiband.adopt(&old.master_multiband);
         self.auto_master.adopt(&old.auto_master);
+        self.guard.adopt(&old.guard);
     }
 
     fn process(&mut self, buf: &mut [f32], vad: f32) -> Stats {
         let mut st = Stats::default();
-        self.auto_tone.update();
+        let room = |band: usize| self.guard.boost_room_db(band);
+        self.auto_tone.update([f32::MAX, f32::MAX, room(2), room(3).min(room(4))]);
+        let noise_db = self.guard.noise_db();
         self.smart.update();
         self.resonance.set_depth_scale(self.smart.resonance_scale());
         if self.de_esser.follow() {
@@ -328,13 +344,15 @@ impl Chain {
         let vad = self.lookahead.push(buf, vad);
         for s in buf.chunks_exact_mut(self.channels) {
             self.noise.process(s, vad);
+            self.guard.process(s, vad > 0.5, self.gate.own_voice);
+            st.guard_gr = st.guard_gr.max(self.guard.reduction_db);
             self.pop.process(s);
             st.pop_gr = st.pop_gr.max(self.pop.gain_reduction_db);
             self.gate.process(s, vad);
             self.breath.process(s, self.gate.silence_samples);
             st.breath_active |= self.breath.active;
-            self.leveler.process(s, self.gate.open && vad > 0.8);
-            let speaking = self.gate.open && vad > 0.6;
+            let speaking = self.gate.open && self.gate.own_voice;
+            self.leveler.process(s, speaking, noise_db);
             self.auto_tone.process(s, speaking);
             self.eq_corrective.process(s);
             self.smart.process(s, speaking, !self.gate.open && vad < 0.3);
@@ -356,21 +374,40 @@ impl Chain {
             self.master_multiband.process(s);
             st.master_gr = st.master_gr.max(self.master_multiband.max_reduction_db());
             self.auto_master.process(s, speaking);
-            self.guard.process(s, self.gate.open, vad > 0.5);
-            st.guard_gr = st.guard_gr.max(self.guard.reduction_db);
-            scale(s, self.output_gain);
-            self.clipper.process(s);
-            st.clip_gr = st.clip_gr.max(self.clipper.reduction_db);
-            self.limiter.process(s);
-            st.lim_gr = st.lim_gr.max(self.limiter.gain_reduction_db);
-            for v in s.iter_mut() {
-                if !v.is_finite() {
-                    *v = 0.0;
-                }
-            }
-            st.out_peak = st.out_peak.max(peak(s));
         }
         st.nr_db = self.noise.reduction_db();
+        st
+    }
+}
+
+struct Pipeline {
+    chain: Chain,
+    rack: Rack,
+    output: OutputStage,
+    out_channels: usize,
+}
+
+impl Pipeline {
+    fn new(cfg: &Config, fs: f32, channels: usize) -> Self {
+        let out_channels = channels.max(2);
+        Self { chain: Chain::new(cfg, fs, channels), rack: Rack::new(&cfg.fx, fs, channels), output: OutputStage::new(cfg, fs, out_channels), out_channels }
+    }
+
+    fn adopt(&mut self, old: &Pipeline) {
+        self.chain.adopt(&old.chain);
+        self.rack.adopt(&old.rack);
+        self.output.adopt(&old.output);
+    }
+
+    fn process(&mut self, buf: &mut [f32], vad: f32, out: &mut [f32]) -> Stats {
+        let mut st = self.chain.process(buf, vad);
+        self.rack.process(buf, out);
+        for frame in out.chunks_exact_mut(self.out_channels) {
+            self.output.process(frame);
+            st.clip_gr = st.clip_gr.max(self.output.clipper.reduction_db);
+            st.lim_gr = st.lim_gr.max(self.output.limiter.gain_reduction_db);
+        }
+        st.out_peak = peak(out);
         st
     }
 }
@@ -378,15 +415,14 @@ impl Chain {
 pub struct UpdateSlot {
     fs: f32,
     channels: usize,
-    pending: Option<(FrontSettings, Box<Chain>, Box<Rack>)>,
-    retired: Vec<Chain>,
-    retired_racks: Vec<Rack>,
+    pending: Option<(FrontSettings, Box<Pipeline>)>,
+    retired: Vec<Box<Pipeline>>,
 }
 
 pub type SharedUpdates = Arc<Mutex<UpdateSlot>>;
 
 pub fn new_update_slot(fs: f32, channels: usize) -> SharedUpdates {
-    Arc::new(Mutex::new(UpdateSlot { fs, channels, pending: None, retired: Vec::with_capacity(RETIRED_CAPACITY), retired_racks: Vec::with_capacity(RETIRED_CAPACITY) }))
+    Arc::new(Mutex::new(UpdateSlot { fs, channels, pending: None, retired: Vec::with_capacity(RETIRED_CAPACITY) }))
 }
 
 pub fn submit_update(slot: &SharedUpdates, cfg: &Config) {
@@ -394,33 +430,37 @@ pub fn submit_update(slot: &SharedUpdates, cfg: &Config) {
         let s = slot.lock().unwrap_or_else(|e| e.into_inner());
         (s.fs, s.channels)
     };
-    let next = (FrontSettings::new(cfg, fs, channels), Box::new(Chain::new(cfg, fs, channels)), Box::new(Rack::new(&cfg.fx, fs, channels)));
+    let next = (FrontSettings::new(cfg, fs, channels), Box::new(Pipeline::new(cfg, fs, channels)));
+    let fresh = Vec::with_capacity(RETIRED_CAPACITY);
     let _garbage = {
         let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let stale = s.pending.replace(next);
-        let retired = std::mem::replace(&mut s.retired, Vec::with_capacity(RETIRED_CAPACITY));
-        let retired_racks = std::mem::replace(&mut s.retired_racks, Vec::with_capacity(RETIRED_CAPACITY));
-        (stale, retired, retired_racks)
+        (s.pending.replace(next), std::mem::replace(&mut s.retired, fresh))
     };
+}
+
+fn crossfade(from: &[f32], into: &mut [f32], channels: usize) {
+    for (t, (frame, old)) in into.chunks_exact_mut(channels).zip(from.chunks_exact(channels)).enumerate() {
+        let w = (t as f32 + 0.5) / FRAME as f32;
+        for (v, o) in frame.iter_mut().zip(old) {
+            *v = o + (*v - o) * w;
+        }
+    }
 }
 
 pub struct Processor {
     channels: usize,
     front: Front,
-    chain: Box<Chain>,
-    fading: Option<Box<Chain>>,
-    finished: Option<Box<Chain>>,
-    rack: Box<Rack>,
-    rack_fading: Option<Box<Rack>>,
-    rack_finished: Option<Box<Rack>>,
+    active: Box<Pipeline>,
+    fading: Option<Box<Pipeline>>,
+    finished: Option<Box<Pipeline>>,
     out_channels: usize,
-    chain_out: Vec<f32>,
-    rack_old: Vec<f32>,
     age: usize,
     warmup: usize,
     fade_in: usize,
     raw: Vec<f32>,
+    old_in: Vec<f32>,
     old_out: Vec<f32>,
+    was_bypassed: bool,
     updates: SharedUpdates,
     meters: Arc<Meters>,
     bypass: Arc<AtomicBool>,
@@ -432,23 +472,21 @@ impl Processor {
             let s = updates.lock().unwrap_or_else(|e| e.into_inner());
             (s.fs, s.channels)
         };
+        let out_channels = channels.max(2);
         Self {
             channels,
             front: Front::new(FrontSettings::new(cfg, fs, channels), fs, channels),
-            chain: Box::new(Chain::new(cfg, fs, channels)),
+            active: Box::new(Pipeline::new(cfg, fs, channels)),
             fading: None,
             finished: None,
-            rack: Box::new(Rack::new(&cfg.fx, fs, channels)),
-            rack_fading: None,
-            rack_finished: None,
-            out_channels: channels.max(2),
-            chain_out: vec![0.0; FRAME * channels],
-            rack_old: vec![0.0; FRAME * channels.max(2)],
+            out_channels,
             age: 0,
             warmup: (WARMUP_SECONDS * fs) as usize,
             fade_in: (FADE_IN_SECONDS * fs) as usize,
-            raw: vec![0.0; FRAME * channels],
-            old_out: vec![0.0; FRAME * channels],
+            raw: vec![0.0; FRAME * out_channels],
+            old_in: vec![0.0; FRAME * channels],
+            old_out: vec![0.0; FRAME * out_channels],
+            was_bypassed: bypass.load(Ordering::Relaxed),
             updates,
             meters,
             bypass,
@@ -461,53 +499,46 @@ impl Processor {
         };
         if let Some(done) = self.finished.take() {
             if slot.retired.len() < slot.retired.capacity() {
-                slot.retired.push(*done);
+                slot.retired.push(done);
             } else {
                 self.finished = Some(done);
             }
         }
-        if let Some(done) = self.rack_finished.take() {
-            if slot.retired_racks.len() < slot.retired_racks.capacity() {
-                slot.retired_racks.push(*done);
-            } else {
-                self.rack_finished = Some(done);
-            }
-        }
-        if self.fading.is_none() && self.finished.is_none() && self.rack_fading.is_none() && self.rack_finished.is_none() {
-            if let Some((front, mut chain, mut rack)) = slot.pending.take() {
+        if self.fading.is_none() && self.finished.is_none() {
+            if let Some((front, mut next)) = slot.pending.take() {
                 self.front.apply(front);
-                chain.adopt_state(&self.chain);
-                rack.adopt(&self.rack);
-                self.fading = Some(std::mem::replace(&mut self.chain, chain));
-                self.rack_fading = Some(std::mem::replace(&mut self.rack, rack));
+                next.adopt(&self.active);
+                self.fading = Some(std::mem::replace(&mut self.active, next));
             }
         }
     }
 
-    fn mix_rack(&mut self, buf: &[f32], out: &mut [f32], bypassed: bool) {
-        if bypassed {
-            let c = self.channels;
-            for (frame, o) in buf.chunks_exact(c).zip(out.chunks_exact_mut(self.out_channels)) {
-                o[..c].copy_from_slice(frame);
-                if c == 1 {
-                    o[1] = frame[0];
-                }
+    fn keep_raw(&mut self, buf: &[f32]) {
+        let c = self.channels;
+        for (frame, o) in buf.chunks_exact(c).zip(self.raw.chunks_exact_mut(self.out_channels)) {
+            o[..c].copy_from_slice(frame);
+            if c == 1 {
+                o[1] = frame[0];
             }
-            self.rack_finished = self.rack_fading.take();
-            return;
         }
-        self.chain_out.copy_from_slice(buf);
-        self.rack.process(&self.chain_out, out);
-        if let Some(old) = self.rack_fading.as_mut() {
-            old.process(&self.chain_out, &mut self.rack_old);
-            let oc = self.out_channels;
-            for (t, (frame, old_frame)) in out.chunks_exact_mut(oc).zip(self.rack_old.chunks_exact(oc)).enumerate() {
-                let w = (t as f32 + 0.5) / FRAME as f32;
-                for (v, o) in frame.iter_mut().zip(old_frame) {
-                    *v = o + (*v - o) * w;
-                }
+    }
+
+    fn apply_bypass(&mut self, out: &mut [f32], st: &mut Stats) {
+        let bypassed = self.bypass.load(Ordering::Relaxed);
+        if bypassed != self.was_bypassed {
+            self.was_bypassed = bypassed;
+            if bypassed {
+                self.old_out.copy_from_slice(out);
+                out.copy_from_slice(&self.raw);
+                crossfade(&self.old_out, out, self.out_channels);
+            } else {
+                crossfade(&self.raw, out, self.out_channels);
             }
-            self.rack_finished = self.rack_fading.take();
+        } else if bypassed {
+            out.copy_from_slice(&self.raw);
+        }
+        if bypassed {
+            st.out_peak = peak(out);
         }
     }
 
@@ -528,48 +559,32 @@ impl Processor {
 
     pub fn process(&mut self, buf: &mut [f32], out: &mut [f32]) {
         self.poll_updates();
-        self.raw.copy_from_slice(buf);
+        self.keep_raw(buf);
         let in_peak = peak(buf);
         let vad = self.front.process(buf);
-        let c = self.channels;
-
-        let mut st = match self.fading.as_mut() {
-            Some(old) => {
-                self.old_out.copy_from_slice(buf);
-                old.process(&mut self.old_out, vad);
-                let st = self.chain.process(buf, vad);
-                for (t, (frame, old_frame)) in buf.chunks_exact_mut(c).zip(self.old_out.chunks_exact(c)).enumerate() {
-                    let w = (t as f32 + 0.5) / FRAME as f32;
-                    for (v, o) in frame.iter_mut().zip(old_frame) {
-                        *v = o + (*v - o) * w;
-                    }
-                }
-                self.finished = self.fading.take();
-                st
-            }
-            None => self.chain.process(buf, vad),
-        };
-
-        let bypassed = self.bypass.load(Ordering::Relaxed);
-        if bypassed {
-            buf.copy_from_slice(&self.raw);
-            st.out_peak = in_peak;
+        self.old_in.copy_from_slice(buf);
+        let mut st = self.active.process(buf, vad, out);
+        if let Some(mut old) = self.fading.take() {
+            old.process(&mut self.old_in, vad, &mut self.old_out);
+            crossfade(&self.old_out, out, self.out_channels);
+            self.finished = Some(old);
         }
-        self.mix_rack(buf, out, bypassed);
+        self.apply_bypass(out, &mut st);
         self.warm_up(out);
 
+        let chain = &self.active.chain;
         let m = &self.meters;
         m.input_db.set(lin_to_db(in_peak));
         m.output_db.set(lin_to_db(st.out_peak));
         m.vad.set(vad);
-        m.gate_open.set(if self.chain.gate.open { 1.0 } else { 0.0 });
+        m.gate_open.set(if chain.gate.open { 1.0 } else { 0.0 });
         m.breath.set(if st.breath_active { 1.0 } else { 0.0 });
-        m.leveler_db.set(self.chain.leveler.gain_db());
+        m.leveler_db.set(chain.leveler.gain_db());
         m.compressor_gr.set(st.comp_gr);
         m.noise_reduction_db.set(st.nr_db);
         m.guard_gr.set(st.guard_gr);
-        m.hum_hz.set(self.chain.noise.hum_hz());
-        m.room_t60.set(self.chain.noise.room_t60());
+        m.hum_hz.set(chain.noise.hum_hz());
+        m.room_t60.set(chain.noise.room_t60());
         m.multiband_gr.set(st.mb_gr);
         m.limiter_gr.set(st.lim_gr);
         m.pop_gr.set(st.pop_gr);
@@ -578,14 +593,14 @@ impl Processor {
         m.master_gr.set(st.master_gr);
         m.deess_gr.set(st.deess_gr);
         m.clip_gr.set(st.clip_gr);
-        m.master_gain_db.set(self.chain.auto_master.gain_db);
-        m.voice_hz.set(self.chain.smart.f0());
-        m.mic_kind.set(self.chain.smart.mic().index() as f32);
-        m.resonance_hz.set(if self.chain.resonance.learned() { self.chain.resonance.worst_hz } else { -1.0 });
-        m.resonance_db.set(self.chain.resonance.worst_db);
-        let tone = &self.chain.auto_tone;
+        m.master_gain_db.set(chain.auto_master.gain_db);
+        m.voice_hz.set(chain.smart.f0());
+        m.mic_kind.set(chain.smart.mic().index() as f32);
+        m.resonance_hz.set(if chain.resonance.learned() { chain.resonance.worst_hz } else { -1.0 });
+        m.resonance_db.set(chain.resonance.worst_db);
+        let tone = &chain.auto_tone;
         m.tone_active.set(if tone.is_measuring() { 1.0 } else { 0.0 });
-        let (detected, target, key) = self.rack.tune().unwrap_or((0.0, 0.0, -1.0));
+        let (detected, target, key) = self.active.rack.tune().unwrap_or((0.0, 0.0, -1.0));
         m.tune_detected.set(detected);
         m.tune_target.set(target);
         m.tune_key.set(key);

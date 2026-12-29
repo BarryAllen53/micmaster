@@ -12,15 +12,17 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-cpal = "0.18"
+cpal = { version = "0.18", features = ["realtime"] }
 native-windows-gui = { version = "1.0.13", default-features = false, features = ["animation-timer", "combobox", "listbox", "textbox"] }
 nnnoiseless = { version = "0.5", default-features = false }
+ogg = { version = "0.9.2", default-features = false }
 ringbuf = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"
+unsafe-libopus = "0.2.0"
 ureq = { version = "3", features = ["json"] }
-winapi = { version = "0.3", features = ["winuser", "shellapi", "winreg", "synchapi", "errhandlingapi", "handleapi", "winerror", "processthreadsapi", "winnt"] }
+winapi = { version = "0.3", features = ["winuser", "shellapi", "winreg", "synchapi", "errhandlingapi", "handleapi", "winerror", "processthreadsapi", "winnt", "shlobj", "knownfolders", "combaseapi", "sysinfoapi", "minwinbase", "impl-default"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 
 [build-dependencies]

@@ -6,6 +6,9 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ### Added
 
+- **Opus recording.** *Begin Opus recording* in the window or in the menu of the notification area icon records the processed voice in stereo at 48 kHz, at 510 kbps by default. Files go to the *MicMaster* folder in your Music folder.
+- **The leveler rides loud phrases separately.** A fast part turns a loud phrase down and lets go when it ends, and a slow part follows your usual level.
+- **A bus compressor after the creative effects** holds the level when effects such as bass boost add a lot of energy.
 - **New noise reducer, written from scratch.** It follows the IMCRA and OMLSA methods from speech enhancement research. It keeps learning the background noise even while you talk, judges for every frequency whether your voice is there, and removes the noise with a log-spectral gain that leaves no watery or robotic artifacts. In a test with steady noise 13 dB below the voice, it lowered the noise in the pauses by 15.5 dB and changed the voice level by only 0.3 dB. When the noise suddenly got 12 dB louder, it was back to 15 dB of reduction within the first second; the old reducer managed 5.6 dB. It adds about 21 ms of delay.
 - **Room echo reduction that measures your room.** It estimates the late reverberation of the room from the sound itself and measures the echo time (RT60) from how your voice dies away after each phrase. The status box shows the measured echo time.
 - **Note correction in the style of Melodyne.** It listens ahead, splits your singing into notes and moves each whole note onto the scale, so vibrato, scoops and expression inside the note stay as sung. It has pitch center, pitch drift, vibrato, note transition and look-ahead controls. In tests every note of a melody landed within 3 cents and the singer's vibrato was kept.
@@ -15,6 +18,12 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ### Changed
 
+- **The noise guard works in five frequency bands and runs before every boost.** It used to be one band at the end of the chain, so it could not lower hiss while there was any other sound.
+- **Only your own voice drives the automatic stages.** The gate learns your voice level, and the leveler, auto tone balance, smart mix, resonance suppressor and auto master listen only to that voice.
+- **Output gain, clipper and limiter are now the last stages, after the creative effects.** The effects used to come after the limiter, so a strong bass boost was distorted by the safety limiter.
+- **Clipper, exciter and saturation are anti-aliased**, and the limiter measures true peaks with a 12-tap interpolator instead of a 4-point curve.
+- **The multiband compressors split the voice with phase-aligned crossovers**, so the bands add up evenly again.
+- **Audio threads run with real-time priority**, and the buffer grows by itself when Windows delivers sound late.
 - **Autotune rebuilt from scratch.** Pitch is now detected with the McLeod method and shifted with pitch-synchronous overlap-add, with grains aligned to the waveform, so the voice keeps its tone and no warble is added. Humanize now keeps the natural drift of long notes, and slide protection only steps aside for real slides, not for vibrato. In a test a slide stayed within 7 cents of the sung pitch, against 44 cents with the protection off. Delay is 16 ms for a high voice, 28 ms for a medium voice and 35 ms on the wide range.
 - **AI noise suppression (RNNoise) is now off by default.** The new noise reducer handles ordinary background noise with better sound quality. RNNoise is still there as extra help for loud changing noise such as keyboards and traffic, and the Noisy room and Clean presets turn it on. The quick noise reduction switch now switches the new reducer.
 - The pitch tracker and the noise reducer use a faster real-signal FFT, and pitch marks are placed with a coarse-to-fine search, so pitch effects use about half the processor time they did.
@@ -27,6 +36,11 @@ All notable changes to MicMaster are listed here. The format follows [Keep a Cha
 
 ### Fixed
 
+- **The level dropped suddenly after a loud phrase.** In a test with a phrase 14 dB louder, the normal voice after it was 7.4 dB too quiet for two seconds; now it is under 3 dB.
+- **Hiss rose when other people, birds or other sounds were in the background.** In a test with a voice 14 dB below yours and noise reduction off, the chain raised the hiss by 20.3 dB; now it is 5.4 dB. With no background sound it was 15.5 dB and is now 2.3 dB.
+- **Windows slowed MicMaster down in the background.** Its power saving made the same processing about three times slower whenever the window was closed or not in front, which could break up the sound. MicMaster now asks Windows for full speed.
+- The bottom of the status box was cut off by the window.
+- Clicks when the buffer ran empty or too full, when bypass was switched, and small level jumps when a setting was changed. The glitch counter in the status box now counts late and dropped audio too.
 - The RØDE PodMic and Podcaster were recognised as condenser microphones; dynamic microphones are now checked first. Device names that only contain "studio", or a word that merely contains "sco", are no longer taken as a known microphone type.
 
 ## [1.6.1] - 2026-12-08

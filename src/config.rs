@@ -1,3 +1,4 @@
+use crate::recorder::MAX_KBPS;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -142,6 +143,18 @@ pub struct LevelerCfg {
     pub max_boost_db: f32,
     pub max_cut_db: f32,
     pub speed_ms: f32,
+}
+
+impl Default for RecordingCfg {
+    fn default() -> Self {
+        Self { bitrate_kbps: MAX_KBPS }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct RecordingCfg {
+    pub bitrate_kbps: f32,
 }
 
 impl Default for LevelerCfg {
@@ -988,6 +1001,7 @@ pub enum ChannelMode {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
+    pub recording: RecordingCfg,
     pub input_device: Option<DeviceRef>,
     pub output_device: Option<DeviceRef>,
     pub channels: ChannelMode,
@@ -1026,6 +1040,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            recording: RecordingCfg::default(),
             input_device: None,
             output_device: None,
             channels: ChannelMode::Automatic,

@@ -275,6 +275,9 @@ impl SmartMix {
     pub fn adopt(&mut self, old: &SmartMix) {
         self.analyzer.adopt(&old.analyzer);
         self.current = old.current;
+        for (set, before) in self.filters.iter_mut().zip(old.filters.iter()) {
+            *set = *before;
+        }
         self.rebuild();
     }
 

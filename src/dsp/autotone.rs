@@ -77,6 +77,9 @@ impl AutoTone {
         self.reference.power = old.reference.power;
         self.voiced_samples = old.voiced_samples;
         self.corrections_db = old.corrections_db;
+        for (set, before) in self.filters.iter_mut().zip(old.filters.iter()) {
+            *set = *before;
+        }
         self.update_filters();
     }
 
@@ -88,14 +91,14 @@ impl AutoTone {
         10.0 * (self.meters[i].power.max(1e-12) / self.reference.power.max(1e-12)).log10() - TARGETS_DB[i]
     }
 
-    pub fn update(&mut self) {
+    pub fn update(&mut self, boost_room: [f32; BANDS]) {
         if !self.enabled {
             self.corrections_db = [0.0; BANDS];
             return;
         }
         if self.voiced_samples >= self.warmup {
             for i in 0..BANDS {
-                let want = ((self.offsets[i] - self.detected_db(i)) * self.strength).clamp(-self.max_db, self.max_db);
+                let want = ((self.offsets[i] - self.detected_db(i)) * self.strength).clamp(-self.max_db, self.max_db.min(boost_room[i]));
                 self.corrections_db[i] += (want - self.corrections_db[i]) * 0.08;
             }
         }

@@ -8,7 +8,9 @@ mod spatial;
 mod tune;
 mod vocoder;
 
-use crate::config::FxCfg;
+use super::dynamics::Compressor;
+use super::time_coef;
+use crate::config::{CompressorCfg, FxCfg};
 use color::{Bass, Chorus, Echo, Robot, Telephone};
 use gritty::{Bitcrusher, Harmonizer, Octaver, Overdrive, Tape};
 use modfx::{AutoPan, AutoWah, Doubler, Flanger, Phaser, TranceGate, Tremolo, Underwater, Vibrato};
@@ -24,6 +26,8 @@ const SOFT_KNEE: f32 = 0.9;
 const DUCK_ATTACK_MS: f32 = 4.0;
 const DUCK_RELEASE_MS: f32 = 180.0;
 const DUCK_FULL_LEVEL: f32 = 0.1;
+const GLUE_LEVEL_MS: f32 = 15.0;
+const GLUE: CompressorCfg = CompressorCfg { enabled: true, threshold_db: -13.0, ratio: 4.0, knee_db: 6.0, attack_ms: 5.0, release_ms: 160.0, makeup_db: 0.0 };
 
 pub trait Mono: Send {
     fn run(&mut self, x: f32) -> f32;
@@ -218,6 +222,29 @@ fn soften(x: f32) -> f32 {
     }
 }
 
+struct Glue {
+    comp: Compressor,
+    coef: f32,
+    power: f32,
+}
+
+impl Glue {
+    fn new(fs: f32) -> Self {
+        Self { comp: Compressor::new(fs, &GLUE), coef: time_coef(fs, GLUE_LEVEL_MS), power: 0.0 }
+    }
+
+    fn adopt(&mut self, old: &Glue) {
+        self.comp.adopt(&old.comp);
+        self.power = old.power;
+    }
+
+    #[inline]
+    fn gain(&mut self, l: f32, r: f32) -> f32 {
+        self.power = self.coef * self.power + (1.0 - self.coef) * 0.5 * (l * l + r * r);
+        self.comp.reduction_for(self.power.sqrt())
+    }
+}
+
 struct Lane {
     note_tune: Option<Shifter>,
     autotune: Option<Shifter>,
@@ -326,6 +353,7 @@ pub struct Rack {
     follower: f32,
     follow_attack: f32,
     follow_release: f32,
+    glue: Glue,
     inserts: bool,
     active: bool,
 }
@@ -357,6 +385,7 @@ impl Rack {
             follower: 0.0,
             follow_attack: 1.0 - (-1.0 / (DUCK_ATTACK_MS * 0.001 * fs)).exp(),
             follow_release: 1.0 - (-1.0 / (DUCK_RELEASE_MS * 0.001 * fs)).exp(),
+            glue: Glue::new(fs),
             inserts,
             active,
         }
@@ -386,6 +415,7 @@ impl Rack {
             }
         }
         self.follower = old.follower;
+        self.glue.adopt(&old.glue);
     }
 
     pub fn tune(&self) -> Option<(f32, f32, f32)> {
@@ -447,12 +477,13 @@ impl Rack {
             wl *= ducked;
             wr *= ducked;
             let dry_mid = 0.5 * (l + r);
+            let g = self.glue.gain(l + wl, r + wr);
             for (c, v) in o.iter_mut().enumerate() {
                 *v = match c {
-                    0 => soften(l + wl),
-                    1 => soften(r + wr),
-                    _ if self.inserts => soften(dry_mid),
-                    _ => frame[c],
+                    0 => soften((l + wl) * g),
+                    1 => soften((r + wr) * g),
+                    _ if self.inserts => soften(dry_mid * g),
+                    _ => frame[c] * g,
                 };
             }
         }

@@ -1,8 +1,10 @@
 use crate::channels::{describe, Mapping};
 use crate::config::{Config, DeviceRef};
 use crate::dsp::chain::{new_update_slot, submit_update, Processor, SharedUpdates, FRAME};
+use crate::dsp::flush_denormals;
 use crate::dsp::resampler::Resampler;
 use crate::meters::Meters;
+use crate::recorder::{new_path, Recording, Tap};
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig, SupportedStreamConfigRange};
@@ -14,6 +16,11 @@ use std::sync::{Arc, Mutex};
 type Fault = Arc<Mutex<Option<String>>>;
 
 const MAX_RATE: u32 = 192_000;
+const FADE_SECONDS: f32 = 0.005;
+const GROWTH_SECONDS: f32 = 0.01;
+const MAX_GROWTH: f32 = 3.0;
+const OVERFLOW: f32 = 4.0;
+const RATE_CORRECTION: f64 = 0.003;
 
 pub fn device_label(d: &Device) -> String {
     d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "Unknown device".to_string())
@@ -101,6 +108,9 @@ pub struct Engine {
     _output: Stream,
     updates: SharedUpdates,
     fault: Fault,
+    tap: Tap,
+    rate: f32,
+    channels: usize,
     pub description: String,
 }
 
@@ -112,6 +122,7 @@ struct InputSide {
     filled: usize,
     processor: Processor,
     producer: HeapProd<f32>,
+    tap: Tap,
 }
 
 impl InputSide {
@@ -120,6 +131,7 @@ impl InputSide {
         T: SizedSample,
         f32: FromSample<T>,
     {
+        flush_denormals();
         let device_channels = self.mapping.from;
         let c = self.mapping.to;
         for frame in data.chunks_exact(device_channels) {
@@ -133,6 +145,11 @@ impl InputSide {
                 self.filled = 0;
                 self.processor.process(&mut self.buf, &mut self.out);
                 self.producer.push_slice(&self.out);
+                if let Ok(mut tap) = self.tap.try_lock() {
+                    if let Some(feed) = tap.as_mut() {
+                        feed.push(&self.out);
+                    }
+                }
             }
         }
     }
@@ -144,8 +161,12 @@ struct OutputSide {
     consumer: HeapCons<f32>,
     channels: usize,
     target: f32,
+    max_target: f32,
     fill_avg: f32,
     primed: bool,
+    skipping: bool,
+    gain: f32,
+    fade: f32,
     last: Vec<f32>,
     frame: Vec<f32>,
     mapping: Mapping,
@@ -156,13 +177,15 @@ struct OutputSide {
 
 impl OutputSide {
     fn next_block(&mut self, frames: usize, mut write: impl FnMut(&[f32])) {
+        flush_denormals();
         let c = self.channels;
-        let mut fill = (self.consumer.occupied_len() / c) as f32;
+        let fill = (self.consumer.occupied_len() / c) as f32;
         self.meters.buffer_ms.set(fill / self.rate * 1000.0);
         if !self.primed {
             if fill >= self.target {
                 self.primed = true;
                 self.fill_avg = fill;
+                self.gain = 0.0;
             } else {
                 self.mapped.fill(0.0);
                 for _ in 0..frames {
@@ -171,14 +194,13 @@ impl OutputSide {
                 return;
             }
         }
-        if fill > self.target * 4.0 {
-            self.consumer.skip((fill - self.target) as usize * c);
-            fill = self.target;
-            self.fill_avg = self.target;
+        if fill > self.target * OVERFLOW && !self.skipping {
+            self.skipping = true;
+            self.meters.xruns.fetch_add(1, Ordering::Relaxed);
         }
         self.fill_avg += (fill - self.fill_avg) * 0.02;
         let err = ((self.fill_avg - self.target) / self.target).clamp(-1.0, 1.0) as f64;
-        let step = self.base_step * (1.0 + 0.005 * err);
+        let step = self.base_step * (1.0 + RATE_CORRECTION * err);
         let mut underrun = false;
         for _ in 0..frames {
             let Self { resampler, consumer, last, frame, .. } = self;
@@ -194,11 +216,27 @@ impl OutputSide {
                     }
                 }
             });
+            if self.skipping {
+                self.gain = (self.gain - self.fade).max(0.0);
+                if self.gain == 0.0 {
+                    let excess = (self.consumer.occupied_len() / c).saturating_sub(self.target as usize);
+                    self.consumer.skip(excess * c);
+                    self.fill_avg = self.target;
+                    self.skipping = false;
+                }
+            } else {
+                self.gain = (self.gain + self.fade).min(1.0);
+            }
+            let gain = self.gain;
+            self.frame.iter_mut().for_each(|v| *v *= gain);
             self.mapping.apply(&self.frame, &mut self.mapped);
             write(&self.mapped);
         }
         if underrun {
             self.primed = false;
+            self.skipping = false;
+            self.target = (self.target + GROWTH_SECONDS * self.rate).min(self.max_target);
+            self.meters.xruns.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -287,7 +325,9 @@ impl Engine {
         let out_rate = out_cfg.sample_rate as f32;
 
         let target = (cfg.buffer_ms.clamp(5.0, 500.0) * 0.001 * fs).max(FRAME as f32);
-        let ring = HeapRb::<f32>::new(((target as usize) * 8 + FRAME * 8) * out_channels_chain);
+        let max_target = target * MAX_GROWTH;
+        let ring = HeapRb::<f32>::new(((max_target * (OVERFLOW + 1.0)) as usize + FRAME * 8) * out_channels_chain);
+        let tap: Tap = Arc::new(Mutex::new(None));
         let (producer, consumer) = ring.split();
         let fault: Fault = Arc::new(Mutex::new(None));
         let updates = new_update_slot(fs, channels);
@@ -299,6 +339,7 @@ impl Engine {
             filled: 0,
             processor: Processor::new(cfg, updates.clone(), meters.clone(), bypass),
             producer,
+            tap: tap.clone(),
             mapping: in_mapping,
         };
         let out_channels = out_cfg.channels as usize;
@@ -308,8 +349,12 @@ impl Engine {
             consumer,
             channels: out_channels_chain,
             target,
+            max_target,
             fill_avg: 0.0,
             primed: false,
+            skipping: false,
+            gain: 0.0,
+            fade: 1.0 / (FADE_SECONDS * out_rate),
             last: vec![0.0; out_channels_chain],
             frame: vec![0.0; out_channels_chain],
             mapping: Mapping::new(out_channels_chain, out_channels),
@@ -335,14 +380,21 @@ impl Engine {
             out_sup.sample_rate(),
             format_label(out_sup.sample_format()),
         );
-        Ok(Self { _input: in_stream, _output: out_stream, updates, fault, description })
+        Ok(Self { _input: in_stream, _output: out_stream, updates, fault, tap, rate: fs, channels: out_channels_chain, description })
     }
 
     pub fn update(&self, cfg: &Config) {
         submit_update(&self.updates, cfg);
     }
 
+    pub fn record(&self, kbps: f32) -> Result<Recording> {
+        Recording::start(&self.tap, new_path()?, self.rate, self.channels, kbps)
+    }
+
     pub fn fault(&self) -> Option<String> {
         self.fault.lock().ok().and_then(|f| f.clone())
     }
 }
+
+#[cfg(test)]
+mod tests;

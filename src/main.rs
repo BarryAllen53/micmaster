@@ -7,7 +7,9 @@ mod dsp;
 mod gui;
 mod meters;
 mod params;
+mod power;
 mod presets;
+mod recorder;
 mod tray;
 mod updater;
 
@@ -50,6 +52,7 @@ fn main() {
             }
         }
     }
+    power::keep_full_speed();
     let feed = value_of(&args, "--update-feed").cloned();
     let launch = gui::Launch { config, background, args, feed, updated };
     if let Err(e) = gui::App::run(launch) {

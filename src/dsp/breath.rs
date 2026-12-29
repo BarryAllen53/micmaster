@@ -31,6 +31,11 @@ impl BreathReducer {
         }
     }
 
+    pub fn adopt(&mut self, old: &BreathReducer) {
+        self.power = old.power;
+        self.gain = old.gain;
+    }
+
     #[inline]
     pub fn process(&mut self, x: &mut [f32], silence_samples: u32) {
         if !self.enabled {

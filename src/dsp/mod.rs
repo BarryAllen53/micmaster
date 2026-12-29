@@ -2,6 +2,7 @@ pub mod autotone;
 pub mod breath;
 pub mod chain;
 pub mod clipper;
+pub mod crossover;
 pub mod deesser;
 pub mod dynamics;
 pub mod dyneq;
@@ -9,19 +10,37 @@ pub mod exciter;
 pub mod fft;
 pub mod filters;
 pub mod fx;
+pub mod leveler;
+pub mod limiter;
 pub mod master;
 pub mod multiband;
 pub mod noiseguard;
 pub mod noisereduction;
 pub mod opto;
+pub mod output;
 pub mod pitch;
 pub mod popfilter;
 pub mod resampler;
 pub mod resonance;
 pub mod saturation;
+pub mod shaper;
 pub mod smart;
 
 const DB_PER_OCTAVE: f32 = 6.020_6;
+
+#[cfg(target_arch = "x86_64")]
+pub fn flush_denormals() {
+    const FLUSH_AND_ZERO: u32 = 0x8040;
+    let mut state = 0u32;
+    unsafe {
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut state, options(nostack, preserves_flags));
+        state |= FLUSH_AND_ZERO;
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &state, options(nostack, preserves_flags, readonly));
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn flush_denormals() {}
 
 #[inline]
 pub fn fast_log2(x: f32) -> f32 {

@@ -2,7 +2,8 @@ use super::filters::Biquad;
 use super::{db_to_lin, time_coef};
 use crate::config::AutoMasterCfg;
 
-const LEVEL_MS: f32 = 600.0;
+const LEVEL_MS: f32 = 400.0;
+const STEP_LIMIT_DB: f32 = 3.0;
 const SLEW: f32 = 0.012;
 const QUIET_POWER: f32 = 1e-8;
 const LOW_SHELF_HZ: f32 = 110.0;
@@ -20,8 +21,7 @@ pub struct AutoMaster {
     max_db: f32,
     follow: f32,
     level_coef: f32,
-    up: f32,
-    down: f32,
+    rate: f32,
     power: f32,
     filters: Vec<[Biquad; 2]>,
     weighting: Vec<[Biquad; 2]>,
@@ -39,8 +39,7 @@ impl AutoMaster {
             max_db: c.max_gain_db.clamp(0.0, 18.0),
             follow: c.tone_follow.clamp(0.0, 1.0),
             level_coef: time_coef(fs, LEVEL_MS),
-            up: 1.0 - time_coef(fs, speed * 1.6),
-            down: 1.0 - time_coef(fs, speed * 0.5),
+            rate: 1.0 - time_coef(fs, speed),
             power: 0.0,
             filters: vec![[Biquad::low_shelf(fs, LOW_SHELF_HZ, 0.7, 0.0), Biquad::high_shelf(fs, HIGH_SHELF_HZ, 0.7, 0.0)]; channels],
             weighting: vec![[Biquad::high_shelf(fs, K_SHELF_HZ, K_SHELF_Q, K_SHELF_DB), Biquad::highpass(fs, K_HIGH_PASS_HZ, K_HIGH_PASS_Q)]; channels],
@@ -53,6 +52,9 @@ impl AutoMaster {
         self.power = old.power;
         self.gain_db = old.gain_db;
         self.tone = old.tone;
+        for (f, o) in self.filters.iter_mut().zip(old.filters.iter()) {
+            *f = *o;
+        }
         for (w, o) in self.weighting.iter_mut().zip(old.weighting.iter()) {
             *w = *o;
         }
@@ -92,8 +94,7 @@ impl AutoMaster {
             if self.power > QUIET_POWER {
                 let level_db = 10.0 * self.power.log10();
                 let want = (self.target_db - level_db).clamp(-self.max_db, self.max_db);
-                let rate = if want < self.gain_db { self.down } else { self.up };
-                self.gain_db += (want - self.gain_db) * rate;
+                self.gain_db += (want - self.gain_db).clamp(-STEP_LIMIT_DB, STEP_LIMIT_DB) * self.rate;
             }
         }
         let g = db_to_lin(self.gain_db);

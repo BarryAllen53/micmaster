@@ -88,6 +88,11 @@ impl Biquad {
         }
     }
 
+    pub fn allpass(fs: f32, f: f32, q: f32) -> Self {
+        let (c, a) = Self::prep(fs, f, q);
+        Self::from_raw(1.0 - a, -2.0 * c, 1.0 + a, 1.0 + a, -2.0 * c, 1.0 - a)
+    }
+
     pub fn retuned(&self, next: &Biquad) -> Biquad {
         Biquad { z1: self.z1, z2: self.z2, ..*next }
     }
@@ -108,7 +113,13 @@ impl Biquad {
     }
 }
 
-const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+pub fn adopt_all(filters: &mut [Biquad], old: &[Biquad]) {
+    for (f, o) in filters.iter_mut().zip(old.iter()) {
+        *f = o.retuned(f);
+    }
+}
+
+pub const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 #[derive(Clone, Copy)]
 pub struct Lr4 {
@@ -125,6 +136,11 @@ impl Lr4 {
         Self { a: Biquad::highpass(fs, f, BUTTERWORTH_Q), b: Biquad::highpass(fs, f, BUTTERWORTH_Q) }
     }
 
+    pub fn adopt(&mut self, old: &Lr4) {
+        self.a = old.a.retuned(&self.a);
+        self.b = old.b.retuned(&self.b);
+    }
+
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         self.b.process(self.a.process(x))
@@ -139,6 +155,14 @@ impl Equalizer {
     pub fn new(fs: f32, bands: &[EqBand], channels: usize) -> Self {
         let one: Vec<Biquad> = bands.iter().filter(|b| b.enabled).map(|b| Biquad::from_band(fs, b)).collect();
         Self { channels: vec![one; channels] }
+    }
+
+    pub fn adopt(&mut self, old: &Equalizer) {
+        for (bands, before) in self.channels.iter_mut().zip(old.channels.iter()) {
+            if bands.len() == before.len() {
+                adopt_all(bands, before);
+            }
+        }
     }
 
     #[inline]

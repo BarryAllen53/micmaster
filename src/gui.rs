@@ -4,6 +4,7 @@ use crate::dsp::smart::{register_name, MIC_LABELS};
 use crate::meters::Meters;
 use crate::params::{sections, Section};
 use crate::presets::{self, Preset};
+use crate::recorder::{self, Recording};
 use crate::tray::{self, Entry, Tray};
 use crate::updater::{self, Status, Updater};
 use cpal::traits::HostTrait;
@@ -36,6 +37,9 @@ const MENU_UPDATE: u32 = 8;
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(5);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const CHECK_TEXT: &str = "Check &for updates";
+const RECORD_TEXT: &str = "Be&gin Opus recording";
+const FINISH_TEXT: &str = "Finish recordin&g";
+const MENU_RECORD: u32 = 9;
 const MENU_PRESET_BASE: u32 = 100;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -46,41 +50,43 @@ enum ValueMode {
 }
 
 #[derive(Default)]
-struct Controls {
-    window: nwg::Window,
-    input_label: nwg::Label,
-    input_combo: nwg::ComboBox<String>,
-    output_label: nwg::Label,
-    output_combo: nwg::ComboBox<String>,
-    refresh_btn: nwg::Button,
-    start_btn: nwg::Button,
-    bypass_chk: nwg::CheckBox,
-    preset_label: nwg::Label,
-    preset_combo: nwg::ComboBox<String>,
-    use_preset_btn: nwg::Button,
-    delete_preset_btn: nwg::Button,
-    startup_chk: nwg::CheckBox,
-    update_btn: nwg::Button,
-    new_preset_label: nwg::Label,
-    new_preset_edit: nwg::TextInput,
-    create_preset_btn: nwg::Button,
-    effect_label: nwg::Label,
-    effect_combo: nwg::ComboBox<String>,
-    fx_label: nwg::Label,
-    fx_combo: nwg::ComboBox<String>,
-    enabled_chk: nwg::CheckBox,
-    settings_label: nwg::Label,
-    settings_list: nwg::ListBox<String>,
-    value_label: nwg::Label,
-    value_edit: nwg::TextInput,
-    value_chk: nwg::CheckBox,
-    value_combo: nwg::ComboBox<String>,
-    apply_btn: nwg::Button,
-    reset_effect_btn: nwg::Button,
-    reset_all_btn: nwg::Button,
-    status_label: nwg::Label,
-    status_box: nwg::TextBox,
-    timer: nwg::AnimationTimer,
+pub struct Controls {
+    pub window: nwg::Window,
+    pub input_label: nwg::Label,
+    pub input_combo: nwg::ComboBox<String>,
+    pub output_label: nwg::Label,
+    pub output_combo: nwg::ComboBox<String>,
+    pub refresh_btn: nwg::Button,
+    pub start_btn: nwg::Button,
+    pub bypass_chk: nwg::CheckBox,
+    pub preset_label: nwg::Label,
+    pub preset_combo: nwg::ComboBox<String>,
+    pub use_preset_btn: nwg::Button,
+    pub delete_preset_btn: nwg::Button,
+    pub startup_chk: nwg::CheckBox,
+    pub record_btn: nwg::Button,
+    pub recordings_btn: nwg::Button,
+    pub update_btn: nwg::Button,
+    pub new_preset_label: nwg::Label,
+    pub new_preset_edit: nwg::TextInput,
+    pub create_preset_btn: nwg::Button,
+    pub effect_label: nwg::Label,
+    pub effect_combo: nwg::ComboBox<String>,
+    pub fx_label: nwg::Label,
+    pub fx_combo: nwg::ComboBox<String>,
+    pub enabled_chk: nwg::CheckBox,
+    pub settings_label: nwg::Label,
+    pub settings_list: nwg::ListBox<String>,
+    pub value_label: nwg::Label,
+    pub value_edit: nwg::TextInput,
+    pub value_chk: nwg::CheckBox,
+    pub value_combo: nwg::ComboBox<String>,
+    pub apply_btn: nwg::Button,
+    pub reset_effect_btn: nwg::Button,
+    pub reset_all_btn: nwg::Button,
+    pub status_label: nwg::Label,
+    pub status_box: nwg::TextBox,
+    pub timer: nwg::AnimationTimer,
 }
 
 struct State {
@@ -90,6 +96,8 @@ struct State {
     inputs: Vec<DeviceRef>,
     outputs: Vec<DeviceRef>,
     engine: Option<Engine>,
+    recording: Option<Recording>,
+    last_recording: Option<PathBuf>,
     want_running: bool,
     problem: Option<String>,
     retry_at: Option<Instant>,
@@ -140,14 +148,14 @@ fn label(parent: &nwg::Window, out: &mut nwg::Label, text: &str, pos: (i32, i32)
     Ok(())
 }
 
-fn build_controls() -> Result<Controls, nwg::NwgError> {
+pub fn build_controls() -> Result<Controls, nwg::NwgError> {
     let mut c = Controls::default();
     let mut font = nwg::Font::default();
     nwg::Font::builder().family("Segoe UI").size(18).build(&mut font)?;
     nwg::Font::set_global_default(Some(font));
 
     let mut y = MARGIN;
-    let height = 19 * ROW + 190;
+    let height = 20 * ROW + 148;
     nwg::Window::builder().flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX).size((WIDTH, height)).center(true).title(TITLE).build(&mut c.window)?;
     let w = &c.window;
 
@@ -185,6 +193,9 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
     y += ROW + 4;
     nwg::CheckBox::builder().parent(w).text("Start with Windows in the bac&kground").position((MARGIN, y + 2)).size((380, 26)).build(&mut c.startup_chk)?;
     nwg::Button::builder().parent(w).text(CHECK_TEXT).position((MARGIN + 390, y)).size((WIDTH - MARGIN * 2 - 390, 30)).build(&mut c.update_btn)?;
+    y += ROW + 4;
+    nwg::Button::builder().parent(w).text(RECORD_TEXT).position((MARGIN, y)).size((380, 30)).build(&mut c.record_btn)?;
+    nwg::Button::builder().parent(w).text("Open m&y recordings folder").position((MARGIN + 390, y)).size((WIDTH - MARGIN * 2 - 390, 30)).build(&mut c.recordings_btn)?;
     y += ROW + 14;
 
     label(w, &mut c.effect_label, "&Effect (processing chain):", (MARGIN, y + 4), (LABEL_W, 24))?;
@@ -198,8 +209,8 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
 
     label(w, &mut c.settings_label, "Se&ttings of this effect:", (MARGIN, y), (WIDTH - MARGIN * 2, 22))?;
     y += 24;
-    nwg::ListBox::builder().parent(w).position((MARGIN, y)).size((WIDTH - MARGIN * 2, 190)).build(&mut c.settings_list)?;
-    y += 196;
+    nwg::ListBox::builder().parent(w).position((MARGIN, y)).size((WIDTH - MARGIN * 2, 150)).build(&mut c.settings_list)?;
+    y += 156;
 
     label(w, &mut c.value_label, "New &value for the selected setting:", (MARGIN, y + 4), (LABEL_W, 24))?;
     nwg::TextInput::builder()
@@ -224,7 +235,7 @@ fn build_controls() -> Result<Controls, nwg::NwgError> {
         .flags(nwg::TextBoxFlags::VISIBLE | nwg::TextBoxFlags::TAB_STOP | nwg::TextBoxFlags::VSCROLL | nwg::TextBoxFlags::AUTOVSCROLL)
         .readonly(true)
         .position((MARGIN, y))
-        .size((WIDTH - MARGIN * 2, 150))
+        .size((WIDTH - MARGIN * 2, 100))
         .build(&mut c.status_box)?;
 
     nwg::AnimationTimer::builder().parent(w).interval(Duration::from_millis(500)).active(true).build(&mut c.timer)?;
@@ -371,6 +382,8 @@ impl App {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 engine: None,
+                recording: None,
+                last_recording: None,
                 want_running: false,
                 problem: None,
                 retry_at: None,
@@ -417,6 +430,7 @@ impl App {
         nwg::dispatch_thread_events();
         nwg::unbind_raw_event_handler(&raw)?;
         nwg::unbind_event_handler(&handler);
+        app.finish_recording();
         app.s.borrow_mut().engine = None;
         app.tray.borrow_mut().take();
         Ok(())
@@ -530,10 +544,11 @@ impl App {
     }
 
     fn tray_menu(&self, x: i32, y: i32) {
-        let (running, bypass, noise, current, names) = {
+        let (running, recording, bypass, noise, current, names) = {
             let s = self.s.borrow();
             (
                 s.want_running,
+                s.recording.is_some(),
                 s.bypass.load(Ordering::Relaxed),
                 s.cfg.noise_reduction.enabled,
                 s.cfg.preset.clone(),
@@ -548,6 +563,7 @@ impl App {
             Entry::item(MENU_OPEN, "&Open MicMaster"),
             Entry::Separator,
             Entry::item(MENU_RUN, if running { "&Stop processing" } else { "&Start processing" }),
+            Entry::item(MENU_RECORD, if recording { "&Finish recording" } else { "Begin Opus &recording" }),
             Entry::check(MENU_BYPASS, "&Bypass (send raw microphone)", bypass),
             Entry::check(MENU_NOISE, "&Noise reduction", noise),
             Entry::Submenu { text: "&Presets".to_string(), entries: preset_entries },
@@ -572,6 +588,7 @@ impl App {
             other => {
                 match other {
                     Some(MENU_RUN) => self.toggle_running(),
+                    Some(MENU_RECORD) => self.toggle_recording(),
                     Some(MENU_BYPASS) => {
                         self.c.bypass_chk.set_check_state(if bypass { nwg::CheckBoxState::Unchecked } else { nwg::CheckBoxState::Checked });
                         self.toggle_bypass();
@@ -761,6 +778,12 @@ impl App {
             E::OnButtonClick if handle == c.delete_preset_btn.handle => self.delete_preset(),
             E::OnButtonClick if handle == c.create_preset_btn.handle => self.create_preset(),
             E::OnButtonClick if handle == c.startup_chk.handle => self.toggle_autostart(),
+            E::OnButtonClick if handle == c.record_btn.handle => self.toggle_recording(),
+            E::OnButtonClick if handle == c.recordings_btn.handle => {
+                if let Err(e) = recorder::open_folder() {
+                    self.error(&format!("Could not open the recordings folder: {e:#}"));
+                }
+            }
             E::OnButtonClick if handle == c.update_btn.handle => self.update_pressed(),
             E::OnButtonClick if handle == c.enabled_chk.handle => self.toggle_effect(),
             E::OnButtonClick if handle == c.apply_btn.handle => self.apply_value(),
@@ -846,6 +869,7 @@ impl App {
     }
 
     fn start(&self, report: bool) {
+        let resume = self.finish_recording();
         let result = {
             let mut s = self.s.borrow_mut();
             s.engine = None;
@@ -872,11 +896,14 @@ impl App {
             if report {
                 self.error(&format!("Could not start audio: {text}\n\nMicMaster will keep retrying every 3 seconds."));
             }
+        } else if resume {
+            self.begin_recording();
         }
         self.update_status(true);
     }
 
     fn stop(&self) {
+        self.finish_recording();
         {
             let mut s = self.s.borrow_mut();
             s.engine = None;
@@ -895,6 +922,57 @@ impl App {
         } else {
             self.save();
             self.start(true);
+        }
+    }
+
+    fn begin_recording(&self) {
+        let started = {
+            let s = self.s.borrow();
+            s.engine.as_ref().map(|e| e.record(s.cfg.recording.bitrate_kbps))
+        };
+        match started {
+            Some(Ok(recording)) => {
+                self.s.borrow_mut().recording = Some(recording);
+                self.c.record_btn.set_text(FINISH_TEXT);
+            }
+            Some(Err(e)) => self.tell("MicMaster", &format!("Could not start recording: {e:#}"), true),
+            None => self.tell("MicMaster", "Start processing first, then begin the recording.", true),
+        }
+        self.update_status(true);
+    }
+
+    fn finish_recording(&self) -> bool {
+        let Some(recording) = self.s.borrow_mut().recording.take() else {
+            return false;
+        };
+        self.c.record_btn.set_text(RECORD_TEXT);
+        match recording.finish() {
+            Ok(path) => self.s.borrow_mut().last_recording = Some(path),
+            Err(e) => self.tell("MicMaster", &format!("The recording stopped because of a problem: {e:#}"), true),
+        }
+        true
+    }
+
+    fn toggle_recording(&self) {
+        if self.finish_recording() {
+            self.update_status(true);
+        } else {
+            self.begin_recording();
+        }
+    }
+
+    fn recording_text(&self, s: &State) -> String {
+        match (&s.recording, &s.last_recording) {
+            (Some(r), _) => {
+                let time = r.seconds();
+                let lost = match r.lost_blocks() {
+                    0 => String::new(),
+                    n => format!(" {n} short pieces were lost because the disk was too slow."),
+                };
+                format!("\r\nRecording to Opus at {:.0} kbps for {}:{:02}, file {}.{lost}", s.cfg.recording.bitrate_kbps, time / 60, time % 60, r.path.display())
+            }
+            (None, Some(path)) => format!("\r\nLast recording saved: {}.", path.display()),
+            (None, None) => String::new(),
         }
     }
 
@@ -1025,6 +1103,12 @@ impl App {
     }
 
     fn tick(&self) {
+        if self.s.borrow().recording.as_ref().is_some_and(|r| r.failed()) {
+            self.finish_recording();
+        }
+        if self.s.borrow().engine.as_ref().is_some_and(|e| e.fault().is_some()) && self.finish_recording() {
+            self.tell("MicMaster", "The audio device stopped, so the recording was finished and saved.", true);
+        }
         let retry = {
             let mut s = self.s.borrow_mut();
             if let Some(fault) = s.engine.as_ref().and_then(|e| e.fault()) {
@@ -1056,7 +1140,7 @@ impl App {
         };
         let bypass = if s.bypass.load(Ordering::Relaxed) { " Bypass is on: the raw microphone is being sent." } else { "" };
         let preset = if s.cfg.preset.is_empty() { "custom settings".to_string() } else { s.cfg.preset.clone() };
-        let mut text = format!("{state}{bypass}\r\nPreset: {preset}.\r\n{}", self.update_text());
+        let mut text = format!("{state}{bypass}\r\nPreset: {preset}.{}\r\n{}", self.recording_text(&s), self.update_text());
         if s.engine.is_some() {
             let tone_text = format!(
                 "{}{}{}",

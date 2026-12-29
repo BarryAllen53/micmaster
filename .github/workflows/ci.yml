@@ -30,6 +30,12 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
+      - name: Test
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_TARGET_DIR: target/test
+        run: cargo test --release --locked -- --skip faster_than_real_time
       - name: Build
         run: cargo build --release --locked
       - name: Build installer

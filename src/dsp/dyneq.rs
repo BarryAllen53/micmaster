@@ -1,4 +1,4 @@
-use super::filters::Biquad;
+use super::filters::{adopt_all, Biquad};
 use super::{db_to_lin, pow_to_db, power, time_coef};
 use crate::config::{DynBand, DynamicEqCfg};
 
@@ -48,6 +48,18 @@ impl DynamicEq {
             gain_attack: time_coef(fs, 8.0),
             gain_release: time_coef(fs, 120.0),
             max_reduction_db: 0.0,
+        }
+    }
+
+    pub fn adopt(&mut self, old: &DynamicEq) {
+        if self.bands.len() != old.bands.len() {
+            return;
+        }
+        for (b, o) in self.bands.iter_mut().zip(old.bands.iter()) {
+            adopt_all(&mut b.filters, &o.filters);
+            b.band_env = o.band_env;
+            b.full_env = o.full_env;
+            b.reduction_db = o.reduction_db;
         }
     }
 

@@ -136,6 +136,7 @@ fn keep_personal(from: &Config, into: &mut Config) {
     into.output_device = from.output_device.clone();
     into.channels = from.channels;
     into.buffer_ms = from.buffer_ms;
+    into.recording = from.recording.clone();
     into.input_gain_db = from.input_gain_db;
     into.output_gain_db = from.output_gain_db;
 }

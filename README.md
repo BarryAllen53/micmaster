@@ -10,7 +10,7 @@ The whole interface is built from standard Windows controls, so it works with sc
 
 ## Features
 
-- **Noise handling:** a studio-grade noise reducer that learns the background noise even while you talk and removes it without the watery or robotic sound, room echo reduction that measures the echo time of your room by itself, automatic 50 or 60 Hz hum removal, optional AI noise suppression (RNNoise) for loud changing noise, and a background noise guard that keeps mic rumble from being boosted by the mix.
+- **Noise handling:** a studio-grade noise reducer that learns the background noise even while you talk and removes it without the watery or robotic sound, room echo reduction that measures the echo time of your room by itself, automatic 50 or 60 Hz hum removal, optional AI noise suppression (RNNoise) for loud changing noise, and a background noise guard in five frequency bands that keeps hiss, rumble and room sound from being boosted by the mix.
 - **Voice-aware noise gate:** opens only for your own voice, stays open between words, mutes right after you stop talking, and turns down distant talkers and voices leaking from your headphones.
 - **Breath and mouth noise reducer:** turns down breaths, sips and mouth clicks between phrases.
 - **Pop filter:** catches P and B plosives.
@@ -23,7 +23,8 @@ The whole interface is built from standard Windows controls, so it works with sc
 - **Automatic updates:** new releases are downloaded from GitHub in the background, checked and installed inside the program, without opening a browser.
 - **Smart mix:** finds out whether your voice is low, medium or high and what kind of microphone you have (headset, laptop array, condenser, dynamic, phone), and adapts the low cut, mud, presence, harshness, air, de-esser and master tone to both.
 - **Dirty frequency suppressor:** learns the resonances of your room, microphone and voice over a few seconds of speech and cuts them automatically, without a manual EQ.
-- **Mix finish:** de-esser keyed on the sibilance, auto master loudness, clipper and true peak limiter.
+- **Mix finish:** de-esser keyed on the sibilance, auto master loudness, and an anti-aliased clipper and true peak limiter at the very end, after the creative effects.
+- **Opus recording:** records the processed voice to an Opus file in stereo at 48 kHz and up to 510 kbps, the highest the codec offers.
 - **Pitch correction for singing:** a live autotune in the style of the classic studio tools, with retune speed, humanize, flex-tune and natural vibrato, and a note correction in the style of Melodyne that listens ahead, finds each whole note you sing and moves it onto the scale while keeping your vibrato, slides and expression. Both can find the key of your song by themselves.
 - **Creative effects (FX):** 24 effects and 14 reverbs in a separate list, such as harmonizer, octaver, flanger, phaser, tape, overdrive and underwater. Switch on as many as you like at once. Reverb and echo duck while you speak.
 - **Live status:** input and output levels, voice detection, gate state, detected tone and the reduction of every effect, readable as text.
@@ -33,27 +34,28 @@ The whole interface is built from standard Windows controls, so it works with sc
 1. Input gain and low cut filter
 2. AI noise suppression (off unless you turn it on)
 3. Noise reduction (background noise, hum and room echo)
-4. Pop filter
-5. Noise gate
-6. Breath and mouth noise reducer
-7. Leveler
-8. Auto tone balance
-9. Corrective EQ
-10. Smart mix (voice pitch and microphone type)
-11. Resonance suppressor
-12. Dynamic EQ
-13. Peak compressor
-14. Opto compressor
-15. Tone EQ
-16. Multiband compressor
-17. Exciter
-18. Saturation
-19. De-esser
-20. Mastering EQ
-21. Mastering multiband compressor
-22. Auto master
-23. Background noise guard
-24. Output gain, clipper and limiter
+4. Background noise guard
+5. Pop filter
+6. Noise gate
+7. Breath and mouth noise reducer
+8. Leveler
+9. Auto tone balance
+10. Corrective EQ
+11. Smart mix (voice pitch and microphone type)
+12. Resonance suppressor
+13. Dynamic EQ
+14. Peak compressor
+15. Opto compressor
+16. Tone EQ
+17. Multiband compressor
+18. Exciter
+19. Saturation
+20. De-esser
+21. Mastering EQ
+22. Mastering multiband compressor
+23. Auto master
+24. Creative effects (FX) and their bus compressor
+25. Output gain, clipper and limiter
 
 The chain adds about 40 ms of delay on top of the audio buffer, most of it from the voice detection lookahead that keeps word beginnings from being cut. The resonance suppressor adds 20 ms more while it is on.
 
@@ -64,13 +66,15 @@ These stages work together and need no setup. They listen only while you speak, 
 - **Voice pitch.** Smart mix tracks the average pitch of your voice. A low voice gets a gentler low cut, less mud and more presence, a high voice gets a firmer low cut, a little more body and less harshness and air. The de-esser moves with the pitch (about 5.3 kHz for a deep voice, 8.7 kHz for a high one) and auto master shapes the final tone the same way. The status box shows the voice as low, medium or high.
 - **Microphone type.** The type comes from the device name (for example *Headset*, *Array*, *Blue Yeti*, *Hands-Free*) and from what your voice sounds like: bandwidth, bass and noise level. You can also choose it by hand in *Smart mix*. Headsets get a stronger low cut and less boxiness, laptop and array microphones get a firm low cut and more presence, condensers get less harshness, dynamic microphones get more presence and air, and a narrow band phone or Bluetooth headset gets no treble boost where there is no treble. The type measured from the sound is an estimate; if it is wrong, pick the right type in *Smart mix*.
 - **Dirty frequencies.** The resonance suppressor averages the spectrum of your voice while you speak. A narrow peak that stays put while your pitch moves is a resonance of the room, the microphone or the way you hold it, and it is cut by up to 8 dB (adjustable), with the cut following slowly. Mains hum is removed separately by noise reduction. The status box names the frequency being cut.
-- **Level.** Auto master moves the loudness of your voice toward a target level, at most 6 dB either way, and keeps its setting while you are silent. The clipper rounds off stray peaks above its ceiling and the limiter catches the rest.
+- **Your voice only.** The gate learns how loud your own voice is. The leveler, auto tone balance, smart mix, resonance suppressor and auto master listen only while you speak yourself, so people, birds or a television behind you do not make them turn anything up.
+- **Leveler.** It has two parts: a slow one that follows your usual voice level, and a fast one that rides down a loud phrase and lets go as soon as it is over. One shout does not leave your normal voice quiet. When the microphone itself is noisy, the leveler boosts less.
+- **Level.** Auto master moves the loudness of your voice toward a target level, at most 6 dB either way, and keeps its setting while you are silent. At the very end, after the creative effects, the clipper rounds off stray peaks above its ceiling and the limiter catches the rest.
 - **Sidechain links.** The de-esser is keyed on the sibilance of your voice compared with the whole voice, the gate, the leveler and the noise guard follow the voice detector, and reverb and echo get quieter while you speak (*FX ducking*) and swell back in the pauses.
 
 
 ## Creative effects (FX)
 
-The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick an effect there, switch it on with **Effect enabled** and change its settings in the list below, exactly like the processing effects. Several effects can be on together. They run after the limiter, in this order:
+The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick an effect there, switch it on with **Effect enabled** and change its settings in the list below, exactly like the processing effects. Several effects can be on together. They run after auto master and before the output gain, clipper and limiter, in this order:
 
 1. Note correction, autotune, pitch shifter, robot voice, vocoder, bass boost, telephone and radio
 2. Harmonizer, octaver, overdrive, bitcrusher, tape, underwater, vibrato, flanger, phaser, tremolo, auto-wah and trance gate
@@ -79,7 +83,7 @@ The **Creative effects, extras (FX)** list sits below the **Effect** list. Pick 
 5. Echo
 6. Reverbs, mixed in parallel
 
-The first group works on the microphone mixed to mono. When no effect from the first two groups is on, a stereo microphone keeps its stereo image. A short soft limiter after the effects keeps the sound below full scale.
+The first group works on the microphone mixed to mono. When no effect from the first two groups is on, a stereo microphone keeps its stereo image. A gentle bus compressor after the effects holds the level steady when effects such as bass boost add a lot of energy, and the clipper and limiter come after it.
 
 - **Note correction** works like Melodyne, live. It listens a little ahead (120 ms by default), finds where each note you sing starts and ends, and moves the whole note onto the scale in one piece, so the vibrato, scoops and expression inside the note stay exactly as you sang them. Use it when you want to sound in tune without any trace of autotune.
   - *Pitch center* moves the average of each note onto the scale; at 100 every note lands on it.
@@ -120,6 +124,16 @@ Choose the channels in **General**, **Channels**. A change applies when processi
 - **Mono:** all channels mixed into one.
 - **Stereo**, **5.1 surround** or **7.1 surround:** the microphone's channels mapped to that layout.
 - **Channel 1 only** to **Channel 8 only:** one channel of the microphone. If it does not have that channel, all channels are mixed.
+
+If Windows delivers sound late, the buffer grows by 10 ms at a time, up to three times the size you set, and the sound fades instead of clicking. The status box counts such glitches.
+
+The live sound is never compressed. It goes to the output device as uncompressed audio, because a codec such as Opus could only take quality away and add delay there; the voice chat program encodes it itself.
+
+## Recording to Opus
+
+Press **Begin Opus recording** (Alt+G) while processing is on, and **Finish recording** when you are done. The menu of the notification area icon has the same command. The file is saved in the *MicMaster* folder inside your Music folder, and **Open my recordings folder** (Alt+Y) opens it. The status box shows the length and the file name.
+
+Recordings are stereo at 48 kHz, the highest rate Opus has. The bitrate is in **General**, from 64 to 510 kbps, and starts at 510. A recording is also finished and saved when you stop processing or the audio device disappears. If a change restarts processing, it continues in a new file.
 
 **General** also has quick on and off switches for noise reduction, the noise gate, the breath and mouth noise reducer, the background noise guard, the pop filter, the leveler, auto tone balance, smart mix, the resonance suppressor, the de-esser, auto master and the clipper.
 
@@ -256,4 +270,4 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 
 ## License
 
-MicMaster is released under the [MIT License](LICENSE). It uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust port of RNNoise, for the optional AI noise suppression and for voice detection.
+MicMaster is released under the [MIT License](LICENSE). It uses [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust port of RNNoise, for the optional AI noise suppression and for voice detection, and [unsafe-libopus](https://github.com/DCNick3/unsafe-libopus), a Rust translation of the [Opus](https://opus-codec.org) reference encoder (BSD 3-Clause), for recording.

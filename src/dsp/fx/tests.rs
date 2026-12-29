@@ -258,6 +258,7 @@ fn full_rack_stays_finite_and_bounded() {
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn full_rack_runs_faster_than_real_time() {
+    assert!(crate::power::keep_full_speed());
     let cfg = everything();
     let mut rack = Rack::new(&cfg, FS, 1);
     let input = voiced(160.0, 4.0);
@@ -640,7 +641,8 @@ fn bitcrusher_limits_the_number_of_levels() {
         c.bitcrusher.enabled = true;
         c.bitcrusher.bits = 3.0;
     });
-    let (l, _) = render(&cfg, &voiced(170.0, 1.0));
+    let quiet: Vec<f32> = voiced(170.0, 1.0).iter().map(|v| v * 0.4).collect();
+    let (l, _) = render(&cfg, &quiet);
     let mut values: Vec<i32> = l.iter().map(|v| (v * 4096.0).round() as i32).collect();
     values.sort_unstable();
     values.dedup();

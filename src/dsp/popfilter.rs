@@ -50,6 +50,18 @@ impl PopFilter {
         }
     }
 
+    pub fn adopt(&mut self, old: &PopFilter) {
+        for (s, o) in self.splits.iter_mut().zip(old.splits.iter()) {
+            s.low.adopt(&o.low);
+            s.high.adopt(&o.high);
+            s.mid_hp = o.mid_hp.retuned(&s.mid_hp);
+            s.mid_lp = o.mid_lp.retuned(&s.mid_lp);
+        }
+        self.low_env = old.low_env;
+        self.mid_env = old.mid_env;
+        self.reduction_db = old.reduction_db;
+    }
+
     #[inline]
     fn follow(env: &mut f32, v: f32, attack: f32, release: f32) {
         let c = if v > *env { attack } else { release };

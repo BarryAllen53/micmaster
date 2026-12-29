@@ -1,6 +1,7 @@
 use crate::config::{ChannelMode, CompressorCfg, Config, DynBand, EqBand, EqKind, FxCfg, ReverbCfg, REVERB_PRESETS};
 use crate::dsp::fx::{KEY_NAMES, SCALE_NAMES};
 use crate::dsp::smart::MIC_CHOICES;
+use crate::recorder::{MAX_KBPS, MIN_KBPS};
 
 type Getter = Box<dyn Fn(&Config) -> f32>;
 type Setter = Box<dyn Fn(&mut Config, f32)>;
@@ -850,6 +851,7 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
             vec![
                 Param::choice("Channels", CHANNELS, Box::new(|c| channel_index(c.channels)), Box::new(|c, v| c.channels = channel_mode(v))).restart(),
                 num!("Buffer (higher is safer, lower is less delay)", 10.0, 200.0, "ms", 0, |c| c.buffer_ms).restart(),
+                num!("Opus recording bitrate (the next recording uses it)", MIN_KBPS, MAX_KBPS, "kbps", 0, |c| c.recording.bitrate_kbps),
                 num!("Input gain", -24.0, 24.0, "dB", 1, |c| c.input_gain_db),
                 num!("Output gain", -24.0, 24.0, "dB", 1, |c| c.output_gain_db),
                 switch(
@@ -878,6 +880,7 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
                 let d = Config::default();
                 c.channels = d.channels;
                 c.buffer_ms = d.buffer_ms;
+                c.recording = d.recording;
                 c.input_gain_db = d.input_gain_db;
                 c.output_gain_db = d.output_gain_db;
                 c.noise_suppression.enabled = d.noise_suppression.enabled;
@@ -938,6 +941,17 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
                 Box::new(|c| c.pop_filter = Default::default()),
             ),
             |c| c.pop_filter.enabled
+        ),
+        toggle!(
+            Section::new(
+                "Background noise guard (keeps hiss, rumble and room sound from being boosted, in 5 bands)",
+                vec![
+                    num!("Works on sound up to this far above the mic noise", 0.0, 30.0, "dB", 1, |c| c.noise_guard.margin_db),
+                    num!("Maximum reduction", 0.0, 40.0, "dB", 1, |c| c.noise_guard.max_reduction_db),
+                ],
+                Box::new(|c| c.noise_guard = Default::default()),
+            ),
+            |c| c.noise_guard.enabled
         ),
         toggle!(
             Section::new(
@@ -1122,17 +1136,6 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
         .enabled));
     out.push(toggle!(
         Section::new(
-            "Background noise guard (keeps mic rumble and hiss from being boosted)",
-            vec![
-                num!("Works on sound up to this far above the mic noise", 0.0, 30.0, "dB", 1, |c| c.noise_guard.margin_db),
-                num!("Maximum reduction", 0.0, 40.0, "dB", 1, |c| c.noise_guard.max_reduction_db),
-            ],
-            Box::new(|c| c.noise_guard = Default::default()),
-        ),
-        |c| c.noise_guard.enabled
-    ));
-    out.push(toggle!(
-        Section::new(
             "Auto master (keeps loudness steady and follows your voice pitch)",
             vec![
                 num!("Target voice level", -40.0, -6.0, "dB", 1, |c| c.auto_master.target_db),
@@ -1146,7 +1149,7 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
     ));
     out.push(toggle!(
         Section::new(
-            "Clipper (shaves stray peaks before the limiter)",
+            "Clipper (shaves stray peaks after the effects, before the limiter)",
             vec![
                 num!("Ceiling", -12.0, 0.0, "dB", 1, |c| c.clipper.ceiling_db),
                 percent("Softness (higher starts rounding peaks earlier)", |c| c.clipper.softness, |c, v| c.clipper.softness = v),
@@ -1157,7 +1160,7 @@ pub fn sections(cfg: &Config) -> Vec<Section> {
     ));
     out.push(toggle!(
         Section::new(
-            "Limiter",
+            "Limiter (last stage, after the creative effects)",
             vec![
                 num!("Ceiling", -12.0, 0.0, "dB", 1, |c| c.limiter.ceiling_db),
                 num!("Lookahead", 0.5, 10.0, "ms", 1, |c| c.limiter.lookahead_ms),

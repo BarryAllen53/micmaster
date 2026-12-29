@@ -41,6 +41,12 @@ impl OptoCompressor {
         }
     }
 
+    pub fn adopt(&mut self, old: &OptoCompressor) {
+        self.power = old.power;
+        self.fast = old.fast;
+        self.slow = old.slow;
+    }
+
     #[inline]
     fn curve(&self, level_db: f32) -> f32 {
         let over = level_db - self.threshold;
